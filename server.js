@@ -260,7 +260,11 @@ function json(res, status, body) {
 function parseVideo({ type, id, extra }) {
   const decoded = decodeURIComponent(extra ?? '');
   const params = new URLSearchParams(decoded);
-  const videoId = params.get('videoId') || (/^tt\d+(?::\d+:\d+)?$/.test(id) ? id : '');
+  // Android can put the IMDb id in the path segment while using the torrent
+  // hash as Stremio's effective id. Extract the IMDb token from the complete
+  // route instead of assuming it is always exactly `id`.
+  const routeText = decodeURIComponent(`${id}/${extra ?? ''}`);
+  const videoId = params.get('videoId') || routeText.match(/tt\d+(?::\d+:\d+)?/)?.[0] || '';
   const match = videoId.match(/^(tt\d+)(?::(\d+):(\d+))?$/);
   return {
     type, imdbId: match?.[1] ?? '', season: match?.[2] ?? '', episode: match?.[3] ?? '',
