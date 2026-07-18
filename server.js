@@ -104,7 +104,11 @@ class OpenSubtitlesClient {
   async search({ imdbId, season, episode, movieHash, movieByteSize, query }) {
     await this.login();
     const params = new URLSearchParams({ languages: 'en', order_by: 'download_count', order_direction: 'desc' });
-    if (imdbId) params.set('imdb_id', imdbId.replace(/^tt/, ''));
+    if (imdbId) {
+      const numericImdbId = imdbId.replace(/^tt/, '');
+      if (season && episode) params.set('parent_imdb_id', numericImdbId);
+      else params.set('imdb_id', numericImdbId);
+    }
     if (season) params.set('season_number', String(season));
     if (episode) params.set('episode_number', String(episode));
     // Prefer stable IMDb + episode identifiers. Combining them with a torrent
