@@ -355,7 +355,7 @@ function createApp({ config, opensubtitles, translator, cache, logger = console 
           id: `vi-ai-${source.fileId}`,
           lang: 'vie',
           // Version the URL to bypass any SRT error response cached by Stremio.
-          url: `${origin}${basePath}/subtitle/${source.fileId}.srt?v=4`,
+          url: `${origin}${basePath}/subtitle/${source.fileId}.srt?v=5`,
           name: 'Tiếng Việt (AI)',
         }));
         // Warm only the best match to avoid translating several unused files
