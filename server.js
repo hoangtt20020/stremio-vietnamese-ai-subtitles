@@ -107,8 +107,15 @@ class OpenSubtitlesClient {
     if (imdbId) params.set('imdb_id', imdbId.replace(/^tt/, ''));
     if (season) params.set('season_number', String(season));
     if (episode) params.set('episode_number', String(episode));
-    if (/^[a-f0-9]{16}$/i.test(movieHash ?? '')) params.set('moviehash', movieHash);
-    if (movieByteSize && /^\d+$/.test(String(movieByteSize))) params.set('moviebytesize', String(movieByteSize));
+    // Prefer stable IMDb + episode identifiers. Combining them with a torrent
+    // hash makes OpenSubtitles require an exact release match and often yields
+    // an empty result even though English subtitles exist for the episode.
+    if (!imdbId && /^[a-f0-9]{16}$/i.test(movieHash ?? '')) {
+      params.set('moviehash', movieHash);
+      if (movieByteSize && /^\d+$/.test(String(movieByteSize))) {
+        params.set('moviebytesize', String(movieByteSize));
+      }
+    }
     if (!imdbId && query) params.set('query', query);
     const response = await this.fetch(`${API}/subtitles?${params}`, { headers: this.headers() });
     if (!response.ok) throw new Error(`OpenSubtitles search failed (${response.status})`);
@@ -264,7 +271,9 @@ function createApp({ config, opensubtitles, translator, cache, logger = console 
 
   async function sourcesFor(video) {
     const results = await opensubtitles.search(video);
-    return results.slice(0, config.maxSourceResults);
+    const sources = results.slice(0, config.maxSourceResults);
+    logger.info(`Subtitle sources: ${sources.length} for ${video.imdbId || video.movieHash}${video.season ? ` S${video.season}E${video.episode}` : ''}`);
+    return sources;
   }
 
   async function makeSubtitle(fileId) {
