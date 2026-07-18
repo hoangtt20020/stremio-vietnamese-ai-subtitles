@@ -13,7 +13,7 @@ function integer(name, fallback, min = 1, max = 100) {
 const config = {
   port: integer('PORT', 7000, 1, 65535),
   geminiKey: process.env.GEMINI_API_KEY ?? '',
-  geminiModel: process.env.GEMINI_MODEL ?? 'gemini-2.5-flash',
+  geminiModel: process.env.GEMINI_MODEL ?? 'gemini-3.1-flash-lite',
   opensubtitlesKey: process.env.OPENSUBTITLES_API_KEY ?? '',
   opensubtitlesUsername: process.env.OPENSUBTITLES_USERNAME ?? '',
   opensubtitlesPassword: process.env.OPENSUBTITLES_PASSWORD ?? '',
@@ -325,13 +325,26 @@ function createApp({ config, opensubtitles, translator, cache, logger = console 
           url: `${origin}${basePath}/subtitle/${source.fileId}.srt`,
           name: `Tiếng Việt (AI)${index ? ` #${index + 1}` : ''}`,
         }));
-        for (const source of sources) makeSubtitle(source.fileId).catch((error) => logger.error('Pretranslation failed:', error.message));
+        // Warm only the best match to avoid translating several unused files
+        // and exhausting the Gemini quota.
+        if (sources[0]) makeSubtitle(sources[0].fileId).catch((error) => logger.error('Pretranslation failed:', error.message));
         return json(res, 200, { subtitles });
       }
 
       match = url.pathname.match(new RegExp(`^${basePath}/subtitle/(\\d+)\\.srt$`));
       if (match) {
-        const srt = await makeSubtitle(match[1]);
+        let srt;
+        try {
+          srt = await makeSubtitle(match[1]);
+        } catch (error) {
+          logger.error(error);
+          // Never return JSON from an SRT URL: older Stremio servers can crash
+          // while converting that object to VTT.
+          const reason = /429/.test(error.message)
+            ? 'Gemini đã hết hạn mức. Vui lòng thử lại sau hoặc kiểm tra billing.'
+            : 'Không thể tạo phụ đề AI. Vui lòng thử lại sau.';
+          srt = `1\n00:00:00,000 --> 00:00:12,000\n${reason}\n`;
+        }
         res.writeHead(200, { 'Content-Type': 'application/x-subrip; charset=utf-8', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'public, max-age=2592000' });
         return res.end(srt);
       }
