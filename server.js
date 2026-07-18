@@ -153,25 +153,56 @@ class OpenSubtitlesClient {
 
 // ---- src/gemini.js ----
 class GeminiTranslator {
-  constructor({ apiKey, model, concurrency = 2, fetchImpl = fetch }) {
+  constructor({ apiKey, model, concurrency = 1, fetchImpl = fetch, requestIntervalMs = 7000 }) {
     this.apiKey = apiKey;
     this.model = model;
     this.concurrency = concurrency;
     this.fetch = fetchImpl;
+    this.requestIntervalMs = requestIntervalMs;
+    this.nextRequestAt = 0;
   }
 
-  async translate(cues) {
-    const chunks = chunkCues(cues);
+  async translate(cues, { cache, cachePrefix = '' } = {}) {
+    const chunks = chunkCues(cues, 6000);
     const output = new Array(chunks.length);
-    let cursor = 0;
-    const workers = Array.from({ length: Math.min(this.concurrency, chunks.length) }, async () => {
-      while (cursor < chunks.length) {
-        const index = cursor++;
-        output[index] = await this.translateChunk(chunks[index]);
+    for (let index = 0; index < chunks.length; index += 1) {
+      const chunkKey = `${cachePrefix}:chunk-v2:${index}`;
+      const cached = cache ? await cache.get(chunkKey) : null;
+      if (cached) {
+        try {
+          const texts = JSON.parse(cached);
+          if (Array.isArray(texts) && texts.length === chunks[index].length) {
+            output[index] = chunks[index].map((cue, cueIndex) => ({ ...cue, text: texts[cueIndex] }));
+            continue;
+          }
+        } catch { /* Ignore an invalid partial cache entry. */ }
       }
-    });
-    await Promise.all(workers);
+      output[index] = await this.translateChunkWithRetry(chunks[index]);
+      if (cache) await cache.set(chunkKey, JSON.stringify(output[index].map((cue) => cue.text)));
+    }
     return output.flat();
+  }
+
+  async waitForRateSlot() {
+    const waitMs = Math.max(0, this.nextRequestAt - Date.now());
+    if (waitMs) await new Promise((resolve) => setTimeout(resolve, waitMs));
+    this.nextRequestAt = Date.now() + this.requestIntervalMs;
+  }
+
+  async translateChunkWithRetry(cues) {
+    let lastError;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      await this.waitForRateSlot();
+      try {
+        return await this.translateChunk(cues);
+      } catch (error) {
+        lastError = error;
+        if (!/\((429|500|502|503|504)\)/.test(error.message) || attempt === 3) throw error;
+        const retryMs = /\(429\)/.test(error.message) ? 15000 * (attempt + 1) : 5000 * (attempt + 1);
+        await new Promise((resolve) => setTimeout(resolve, retryMs));
+      }
+    }
+    throw lastError;
   }
 
   async translateChunk(cues) {
@@ -279,20 +310,20 @@ function createApp({ config, opensubtitles, translator, cache, logger = console 
 
   async function sourcesFor(video) {
     const results = await opensubtitles.search(video);
-    const sources = results.slice(0, config.maxSourceResults);
+    const sources = results.slice(0, 1);
     logger.info(`Subtitle sources: ${sources.length} for ${video.imdbId || video.movieHash}${video.season ? ` S${video.season}E${video.episode}` : ''}`);
     return sources;
   }
 
   async function makeSubtitle(fileId) {
-    const cacheKey = `v1:${config.geminiModel}:${fileId}`;
+    const cacheKey = `v2:${config.geminiModel}:${fileId}`;
     const existing = await cache.get(cacheKey);
     if (existing) return existing;
     if (jobs.has(cacheKey)) return jobs.get(cacheKey);
     const job = (async () => {
       const english = await opensubtitles.download(fileId);
       const cues = normalizeSrt(english);
-      const translated = await translator.translate(cues);
+      const translated = await translator.translate(cues, { cache, cachePrefix: cacheKey });
       const srt = serializeSrt(translated);
       await cache.set(cacheKey, srt);
       logger.info(`Translation complete: file ${fileId}, ${cues.length} cues`);
@@ -320,12 +351,12 @@ function createApp({ config, opensubtitles, translator, cache, logger = console 
         const video = parseVideo({ type: match[1], id: match[2], extra: match[3] });
         const sources = await sourcesFor(video);
         const origin = config.publicBaseUrl || `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers['x-forwarded-host'] || req.headers.host}`;
-        const subtitles = sources.map((source, index) => ({
+        const subtitles = sources.map((source) => ({
           id: `vi-ai-${source.fileId}`,
           lang: 'vie',
           // Version the URL to bypass any SRT error response cached by Stremio.
-          url: `${origin}${basePath}/subtitle/${source.fileId}.srt?v=3`,
-          name: `Tiếng Việt (AI)${index ? ` #${index + 1}` : ''}`,
+          url: `${origin}${basePath}/subtitle/${source.fileId}.srt?v=4`,
+          name: 'Tiếng Việt (AI)',
         }));
         // Warm only the best match to avoid translating several unused files
         // and exhausting the Gemini quota.
@@ -345,7 +376,7 @@ function createApp({ config, opensubtitles, translator, cache, logger = console 
           // Never return JSON from an SRT URL: older Stremio servers can crash
           // while converting that object to VTT.
           const reason = /429/.test(error.message)
-            ? 'Gemini đã hết hạn mức. Vui lòng thử lại sau hoặc kiểm tra billing.'
+            ? 'Gemini đang tạm giới hạn tốc độ. Addon đã lưu phần dịch hoàn thành; vui lòng thử lại sau vài phút.'
             : 'Không thể tạo phụ đề AI. Vui lòng thử lại sau.';
           srt = `1\n00:00:00,000 --> 00:00:12,000\n${reason}\n`;
         }
