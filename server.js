@@ -295,6 +295,7 @@ function createApp({ config, opensubtitles, translator, cache, logger = console 
       const translated = await translator.translate(cues);
       const srt = serializeSrt(translated);
       await cache.set(cacheKey, srt);
+      logger.info(`Translation complete: file ${fileId}, ${cues.length} cues`);
       return srt;
     })().finally(() => jobs.delete(cacheKey));
     jobs.set(cacheKey, job);
@@ -322,7 +323,8 @@ function createApp({ config, opensubtitles, translator, cache, logger = console 
         const subtitles = sources.map((source, index) => ({
           id: `vi-ai-${source.fileId}`,
           lang: 'vie',
-          url: `${origin}${basePath}/subtitle/${source.fileId}.srt`,
+          // Version the URL to bypass any SRT error response cached by Stremio.
+          url: `${origin}${basePath}/subtitle/${source.fileId}.srt?v=3`,
           name: `Tiếng Việt (AI)${index ? ` #${index + 1}` : ''}`,
         }));
         // Warm only the best match to avoid translating several unused files
@@ -334,10 +336,12 @@ function createApp({ config, opensubtitles, translator, cache, logger = console 
       match = url.pathname.match(new RegExp(`^${basePath}/subtitle/(\\d+)\\.srt$`));
       if (match) {
         let srt;
+        let cacheControl = 'public, max-age=2592000';
         try {
           srt = await makeSubtitle(match[1]);
         } catch (error) {
           logger.error(error);
+          cacheControl = 'no-store';
           // Never return JSON from an SRT URL: older Stremio servers can crash
           // while converting that object to VTT.
           const reason = /429/.test(error.message)
@@ -345,7 +349,7 @@ function createApp({ config, opensubtitles, translator, cache, logger = console 
             : 'Không thể tạo phụ đề AI. Vui lòng thử lại sau.';
           srt = `1\n00:00:00,000 --> 00:00:12,000\n${reason}\n`;
         }
-        res.writeHead(200, { 'Content-Type': 'application/x-subrip; charset=utf-8', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'public, max-age=2592000' });
+        res.writeHead(200, { 'Content-Type': 'application/x-subrip; charset=utf-8', 'Access-Control-Allow-Origin': '*', 'Cache-Control': cacheControl });
         return res.end(srt);
       }
       return json(res, 404, { error: 'Not found' });
