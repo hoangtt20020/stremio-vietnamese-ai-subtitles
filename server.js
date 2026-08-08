@@ -111,9 +111,9 @@ class OpenSubtitlesClient {
     }
     if (season) params.set('season_number', String(season));
     if (episode) params.set('episode_number', String(episode));
-    // Prefer stable IMDb + episode identifiers. Combining them with a torrent
-    // hash makes OpenSubtitles require an exact release match and often yields
-    // an empty result even though English subtitles exist for the episode.
+    // OpenSubtitles combines supplied filters. A Stremio torrent hash often
+    // has no exact match even when the episode has English subtitles. Prefer
+    // IMDb + season/episode, and only use hash matching without an IMDb id.
     if (!imdbId && /^[a-f0-9]{16}$/i.test(movieHash ?? '')) {
       params.set('moviehash', movieHash);
       if (movieByteSize && /^\d+$/.test(String(movieByteSize))) {
@@ -197,12 +197,39 @@ class GeminiTranslator {
         return await this.translateChunk(cues);
       } catch (error) {
         lastError = error;
-        if (!/\((429|500|502|503|504)\)/.test(error.message) || attempt === 3) throw error;
+        const retryableResponse = /\((429|500|502|503|504)\)/.test(error.message);
+        const retryablePayload = /^Gemini returned (incomplete subtitles|invalid JSON)/.test(error.message);
+        if ((!retryableResponse && !retryablePayload) || attempt === 3) throw error;
         const retryMs = /\(429\)/.test(error.message) ? 15000 * (attempt + 1) : 5000 * (attempt + 1);
         await new Promise((resolve) => setTimeout(resolve, retryMs));
       }
     }
     throw lastError;
+  }
+
+  extractTranslations(parsed, expected) {
+    let values = Array.isArray(parsed)
+      ? parsed
+      : parsed?.translations ?? parsed?.subtitles ?? parsed?.results ?? parsed?.items;
+    if (!Array.isArray(values) || values.length !== expected) return [];
+
+    const indexed = values.every((value) => value && typeof value === 'object' && Number.isInteger(value.index));
+    if (indexed) {
+      const byIndex = new Map();
+      for (const value of values) {
+        if (value.index < 0 || value.index >= expected || byIndex.has(value.index)) return [];
+        const text = String(value.text ?? value.translation ?? value.vietnamese ?? value.value ?? '').trim();
+        if (!text) return [];
+        byIndex.set(value.index, text);
+      }
+      return Array.from({ length: expected }, (_, index) => byIndex.get(index) ?? '');
+    }
+
+    return values.map((value) => {
+      if (typeof value === 'string' || typeof value === 'number') return String(value).trim();
+      if (!value || typeof value !== 'object') return '';
+      return String(value.text ?? value.translation ?? value.vietnamese ?? value.value ?? '').trim();
+    });
   }
 
   async translateChunk(cues) {
@@ -229,14 +256,20 @@ class GeminiTranslator {
           },
         },
       }),
+      signal: AbortSignal.timeout(90000),
     });
     if (!response.ok) throw new Error(`Gemini translation failed (${response.status}): ${(await response.text()).slice(0, 300)}`);
     const payload = await response.json();
-    const raw = payload.candidates?.[0]?.content?.parts?.[0]?.text;
-    const translated = JSON.parse(raw ?? '[]');
-    if (translated.length !== cues.length) throw new Error('Gemini returned an incomplete subtitle chunk');
-    const byIndex = new Map(translated.map((item) => [item.index, item.text]));
-    return cues.map((cue, index) => ({ ...cue, text: byIndex.get(index) || cue.text }));
+    const raw = payload.candidates?.[0]?.content?.parts?.map((part) => part.text ?? '').join('') ?? '';
+    const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+    let parsed;
+    try { parsed = JSON.parse(cleaned); }
+    catch (error) { throw new Error(`Gemini returned invalid JSON: ${error.message}`); }
+    const translated = this.extractTranslations(parsed, cues.length);
+    if (translated.length !== cues.length || translated.some((text) => !text)) {
+      throw new Error(`Gemini returned incomplete subtitles (${translated.filter(Boolean).length}/${cues.length})`);
+    }
+    return cues.map((cue, index) => ({ ...cue, text: translated[index] }));
   }
 }
 
@@ -268,6 +301,18 @@ class FileCache {
     const temporary = `${file}.${crypto.randomUUID()}.tmp`;
     await fs.writeFile(temporary, content, 'utf8');
     await fs.rename(temporary, file);
+  }
+
+  async stats() {
+    try {
+      const entries = await fs.readdir(this.directory, { withFileTypes: true });
+      const files = entries.filter((entry) => entry.isFile() && entry.name.endsWith('.srt'));
+      const sizes = await Promise.all(files.map(async (entry) => (await fs.stat(path.join(this.directory, entry.name))).size));
+      return { directory: this.directory, entries: files.length, bytes: sizes.reduce((sum, size) => sum + size, 0) };
+    } catch (error) {
+      if (error.code === 'ENOENT') return { directory: this.directory, entries: 0, bytes: 0 };
+      throw error;
+    }
   }
 }
 
@@ -307,9 +352,12 @@ function parseVideo({ type, id, extra }) {
 function createApp({ config, opensubtitles, translator, cache, logger = console }) {
   const jobs = new Map();
   const basePath = `/${encodeURIComponent(config.accessKey)}`;
+  const activity = { lastSuccessAt: null, lastErrorAt: null, lastError: null };
 
   async function sourcesFor(video) {
     const results = await opensubtitles.search(video);
+    // Use only the best English source. Multiple candidates previously caused
+    // duplicate full-episode translations and multiplied quota consumption.
     const sources = results.slice(0, 1);
     logger.info(`Subtitle sources: ${sources.length} for ${video.imdbId || video.movieHash}${video.season ? ` S${video.season}E${video.episode}` : ''}`);
     return sources;
@@ -318,7 +366,10 @@ function createApp({ config, opensubtitles, translator, cache, logger = console 
   async function makeSubtitle(fileId) {
     const cacheKey = `v2:${config.geminiModel}:${fileId}`;
     const existing = await cache.get(cacheKey);
-    if (existing) return existing;
+    if (existing) {
+      logger.info(`Translation cache hit: file ${fileId}`);
+      return existing;
+    }
     if (jobs.has(cacheKey)) return jobs.get(cacheKey);
     const job = (async () => {
       const english = await opensubtitles.download(fileId);
@@ -326,9 +377,15 @@ function createApp({ config, opensubtitles, translator, cache, logger = console 
       const translated = await translator.translate(cues, { cache, cachePrefix: cacheKey });
       const srt = serializeSrt(translated);
       await cache.set(cacheKey, srt);
+      activity.lastSuccessAt = new Date().toISOString();
+      activity.lastError = null;
       logger.info(`Translation complete: file ${fileId}, ${cues.length} cues`);
       return srt;
-    })().finally(() => jobs.delete(cacheKey));
+    })().catch((error) => {
+      activity.lastErrorAt = new Date().toISOString();
+      activity.lastError = error.message.slice(0, 200);
+      throw error;
+    }).finally(() => jobs.delete(cacheKey));
     jobs.set(cacheKey, job);
     return job;
   }
@@ -340,7 +397,13 @@ function createApp({ config, opensubtitles, translator, cache, logger = console 
         res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, OPTIONS' });
         return res.end();
       }
-      if (url.pathname === '/health') return json(res, 200, { ok: true, configured: !config.missing?.length, missing: config.missing ?? [] });
+      if (url.pathname === '/health') {
+        const cacheStats = typeof cache.stats === 'function' ? await cache.stats() : null;
+        return json(res, 200, {
+          ok: true, configured: !config.missing?.length, missing: config.missing ?? [],
+          model: config.geminiModel, cache: cacheStats, activeJobs: jobs.size, activity,
+        });
+      }
       if (url.pathname === '/') return json(res, 200, { name: manifest.name, status: 'online' });
       if (!url.pathname.startsWith(`${basePath}/`)) return json(res, 404, { error: 'Not found' });
       if (config.missing?.length) return json(res, 503, { error: 'Server configuration is incomplete', missing: config.missing });
@@ -354,12 +417,14 @@ function createApp({ config, opensubtitles, translator, cache, logger = console 
         const subtitles = sources.map((source) => ({
           id: `vi-ai-${source.fileId}`,
           lang: 'vie',
-          // Version the URL to bypass any SRT error response cached by Stremio.
+          // Version the public URL so Stremio does not reuse an earlier cached
+          // error/fallback file after the backend has been fixed.
           url: `${origin}${basePath}/subtitle/${source.fileId}.srt?v=5`,
           name: 'Tiếng Việt (AI)',
         }));
-        // Warm only the best match to avoid translating several unused files
-        // and exhausting the Gemini quota.
+        // Warm only the best match. Translating every candidate at once quickly
+        // exhausts Gemini's per-project quota and duplicates work the user may
+        // never select.
         if (sources[0]) makeSubtitle(sources[0].fileId).catch((error) => logger.error('Pretranslation failed:', error.message));
         return json(res, 200, { subtitles });
       }
@@ -373,8 +438,9 @@ function createApp({ config, opensubtitles, translator, cache, logger = console 
         } catch (error) {
           logger.error(error);
           cacheControl = 'no-store';
-          // Never return JSON from an SRT URL: older Stremio servers can crash
-          // while converting that object to VTT.
+          // Stremio's local server can crash when a subtitle URL returns a JSON
+          // error body. Always return valid SRT so the player remains stable and
+          // shows an actionable message instead.
           const reason = /429/.test(error.message)
             ? 'Gemini đang tạm giới hạn tốc độ. Addon đã lưu phần dịch hoàn thành; vui lòng thử lại sau vài phút.'
             : 'Không thể tạo phụ đề AI. Vui lòng thử lại sau.';
