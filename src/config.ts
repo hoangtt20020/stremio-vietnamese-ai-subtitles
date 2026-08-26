@@ -1,0 +1,36 @@
+import path from 'node:path';
+
+function integer(name: string, fallback: number, min = 1, max = Number.MAX_SAFE_INTEGER): number {
+  const value = Number.parseInt(process.env[name] ?? String(fallback), 10);
+  return Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
+}
+export interface AppConfig {
+  port: number; geminiKey: string; translationModel: string; contextModel: string; repairModel: string;
+  opensubtitlesKey: string; opensubtitlesUsername: string; opensubtitlesPassword: string;
+  opensubtitlesUserAgent: string; accessKey: string; cacheDir: string; cacheTtlDays: number;
+  cacheMaxBytes: number; translationConcurrency: number; maxActiveTranslations: number;
+  requestIntervalMs: number; publicBaseUrl: string; missing: string[];
+}
+export function loadConfig(): AppConfig {
+  const config: AppConfig = {
+    port: integer('PORT', 7000, 1, 65535), geminiKey: process.env.GEMINI_API_KEY ?? '',
+    translationModel: process.env.GEMINI_TRANSLATION_MODEL ?? process.env.GEMINI_MODEL ?? 'gemini-3.5-flash-lite',
+    contextModel: process.env.GEMINI_CONTEXT_MODEL ?? 'gemini-3.5-flash',
+    repairModel: process.env.GEMINI_REPAIR_MODEL ?? process.env.GEMINI_CONTEXT_MODEL ?? 'gemini-3.5-flash',
+    opensubtitlesKey: process.env.OPENSUBTITLES_API_KEY ?? '',
+    opensubtitlesUsername: process.env.OPENSUBTITLES_USERNAME ?? '',
+    opensubtitlesPassword: process.env.OPENSUBTITLES_PASSWORD ?? '',
+    opensubtitlesUserAgent: process.env.OPENSUBTITLES_USER_AGENT ?? 'VietnameseAIStremio v2.0',
+    accessKey: process.env.ADDON_ACCESS_KEY ?? '', cacheDir: path.resolve(process.env.CACHE_DIR ?? './cache'),
+    cacheTtlDays: integer('CACHE_TTL_DAYS', 90, 1, 3650),
+    cacheMaxBytes: integer('CACHE_MAX_MB', 350, 25, 450) * 1024 * 1024,
+    translationConcurrency: integer('TRANSLATION_CONCURRENCY', 3, 1, 4),
+    maxActiveTranslations: integer('MAX_ACTIVE_TRANSLATIONS', 1, 1, 2),
+    requestIntervalMs: integer('GEMINI_REQUEST_INTERVAL_MS', 750, 0, 10000),
+    publicBaseUrl: (process.env.PUBLIC_BASE_URL ?? '').replace(/\/$/, ''), missing: [],
+  };
+  if (!config.geminiKey) config.missing.push('GEMINI_API_KEY');
+  if (!config.opensubtitlesKey) config.missing.push('OPENSUBTITLES_API_KEY');
+  if (!config.accessKey || config.accessKey.length < 16) config.missing.push('ADDON_ACCESS_KEY (minimum 16 characters)');
+  return config;
+}

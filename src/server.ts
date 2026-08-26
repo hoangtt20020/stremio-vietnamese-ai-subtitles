@@ -1,0 +1,22 @@
+import { createApp } from './app.js';
+import { FileCacheAdapter } from './cache.js';
+import { loadConfig } from './config.js';
+import { GeminiModelAdapter } from './gemini.js';
+import { OpenSubtitlesAdapter } from './opensubtitles.js';
+import { JobGate, SubtitleTranslationModule } from './translation.js';
+
+const config = loadConfig();
+const cache = new FileCacheAdapter(config.cacheDir, config.cacheTtlDays, config.cacheMaxBytes);
+await cache.prune();
+const model = new GeminiModelAdapter(config.geminiKey, config.requestIntervalMs);
+const translator = new SubtitleTranslationModule({ model, cache, policy: {
+  contextModel: config.contextModel, translationModel: config.translationModel,
+  repairModel: config.repairModel, concurrency: config.translationConcurrency,
+} });
+const opensubtitles = new OpenSubtitlesAdapter({ apiKey: config.opensubtitlesKey, userAgent: config.opensubtitlesUserAgent,
+  username: config.opensubtitlesUsername, password: config.opensubtitlesPassword });
+const server = createApp({ config, opensubtitles, translator, cache, gate: new JobGate(config.maxActiveTranslations) });
+server.listen(config.port, '0.0.0.0', () => {
+  console.log(`Vietnamese AI Subtitles v2 listening on port ${config.port}`);
+  if (config.missing.length) console.warn(`Missing configuration: ${config.missing.join(', ')}`);
+});

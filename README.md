@@ -1,0 +1,29 @@
+# Vietnamese AI Subtitles v2
+
+Stremio subtitle addon translating English subtitles into contextual Vietnamese. Version 2 offers three explicit profiles:
+
+- **AI Cân bằng · Khuyến nghị** — Gemini Flash builds a cached Dialogue Bible; Flash-Lite translates in parallel; suspicious chunks receive selective repair. If context analysis is unavailable, it falls back to Fast.
+- **AI Nhanh** — Flash-Lite translation with neighbouring dialogue context and no global analysis.
+- **AI Tối đa** — Gemini Flash performs analysis, translation and review. It is never preloaded automatically.
+
+The addon preserves the existing addon ID and access-key manifest route. Listing subtitles never starts translation; only the profile selected by Stremio is generated.
+
+## Railway defaults
+
+The defaults target Railway Free (1 vCPU / 512 MB RAM / 0.5 GB volume): one active title, three model requests in flight inside that title, and a 350 MB LRU-style cache ceiling. Mount the Railway volume at the directory configured by `CACHE_DIR`.
+
+Copy `.env.example` into Railway variables and keep every secret server-side. `GEMINI_MODEL` remains supported as a legacy alias for `GEMINI_TRANSLATION_MODEL`.
+
+## Commands
+
+```text
+pnpm install --frozen-lockfile
+pnpm test
+pnpm start
+```
+
+`pnpm start` expects compiled files. Railway should use `pnpm build` as the build command and `pnpm start` as the start command.
+
+## Privacy
+
+The Gemini API receives subtitle dialogue and limited media identity needed for context. The addon never logs prompts, subtitle bodies, credentials or provider URLs. Free Tier Gemini usage may be used by Google to improve its products; consult Google's current Gemini API terms before use.

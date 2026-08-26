@@ -1,0 +1,61 @@
+import type { JsonModel } from './types.js';
+
+class RateGate {
+  private nextAt = 0;
+  private tail: Promise<void> = Promise.resolve();
+  constructor(private readonly intervalMs: number) {}
+  async wait(): Promise<void> {
+    const current = this.tail.then(async () => {
+      const delay = Math.max(0, this.nextAt - Date.now());
+      if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+      this.nextAt = Date.now() + this.intervalMs;
+    });
+    this.tail = current.catch(() => undefined);
+    await current;
+  }
+}
+
+export class GeminiModelAdapter implements JsonModel {
+  private readonly gate: RateGate;
+  constructor(private readonly apiKey: string, intervalMs: number, private readonly fetchImpl: typeof fetch = fetch) {
+    this.gate = new RateGate(intervalMs);
+  }
+  async generateJson<T>(request: {
+    model: string; prompt: string; schema: Record<string, unknown>; temperature?: number;
+    timeoutMs?: number; signal?: AbortSignal; maxAttempts?: number; retry429BaseMs?: number;
+  }): Promise<T> {
+    let lastError: Error | undefined;
+    const maxAttempts = request.maxAttempts ?? 4;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      await this.gate.wait();
+      try { return await this.call<T>(request); }
+      catch (error) {
+        lastError = error as Error;
+        const retryable = /Gemini (429|500|502|503|504)|invalid JSON|incomplete response/.test(lastError.message);
+        if (!retryable || attempt === maxAttempts - 1) throw lastError;
+        const delay = /Gemini 429/.test(lastError.message) ? (request.retry429BaseMs ?? 15_000) * (attempt + 1) : 3_000 * (attempt + 1);
+        await new Promise((resolve) => setTimeout(resolve, delay));
+      }
+    }
+    throw lastError ?? new Error('Gemini request failed');
+  }
+  private async call<T>(request: {
+    model: string; prompt: string; schema: Record<string, unknown>; temperature?: number;
+    timeoutMs?: number; signal?: AbortSignal; maxAttempts?: number; retry429BaseMs?: number;
+  }): Promise<T> {
+    const timeout = AbortSignal.timeout(request.timeoutMs ?? 90_000);
+    const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(request.model)}:generateContent?key=${encodeURIComponent(this.apiKey)}`;
+    const response = await this.fetchImpl(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
+      body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: request.prompt }] }], generationConfig: {
+        ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
+        responseMimeType: 'application/json', responseJsonSchema: request.schema,
+      } }) });
+    if (!response.ok) { await response.text(); throw new Error(`Gemini ${response.status}`); }
+    const payload = await response.json() as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+    const raw = payload.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
+    if (!raw) throw new Error('Gemini incomplete response');
+    try { return JSON.parse(raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim()) as T; }
+    catch { throw new Error('Gemini invalid JSON'); }
+  }
+}
