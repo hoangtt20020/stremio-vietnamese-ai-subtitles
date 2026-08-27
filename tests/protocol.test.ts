@@ -15,7 +15,7 @@ class TrackingMemoryCache extends MemoryCacheAdapter {
   }
 }
 
-test('manifest, CORS and profile ordering eagerly prefetch one deduplicated Balanced job', async (t) => {
+test('manifest and listing keep Balanced first without starting a translation job', async (t) => {
   const config: AppConfig = {
     port: 0, geminiKey: 'test', translationModel: 'lite', contextModel: 'strong', repairModel: 'strong',
     opensubtitlesKey: 'test', opensubtitlesUsername: '', opensubtitlesPassword: '', opensubtitlesUserAgent: 'test',
@@ -25,12 +25,9 @@ test('manifest, CORS and profile ordering eagerly prefetch one deduplicated Bala
   };
   const cache = new TrackingMemoryCache();
   const translatedProfiles: string[] = [];
-  let releaseTranslation!: () => void;
-  const translationBlocked = new Promise<void>((resolve) => { releaseTranslation = resolve; });
   const translator = {
     async translate(request: { profile: string }) {
       translatedProfiles.push(request.profile);
-      await translationBlocked;
       return { srt: '1\n00:00:00,000 --> 00:00:01,000\nXong\n', requestedProfile: 'balanced',
         effectiveProfile: 'balanced', sourceHash: 'hash', cacheHit: false,
         metrics: { totalMs: 60, analysisMs: 10, translationMs: 50, repairMs: 0, modelCalls: 1,
@@ -63,10 +60,13 @@ test('manifest, CORS and profile ordering eagerly prefetch one deduplicated Bala
   const cors = await fetch(`${base}/manifest.json`, { method: 'OPTIONS' }); assert.equal(cors.status, 204);
 
   await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(translatedProfiles, []);
+  assert.equal(downloads, 0);
+
+  const selected = await fetch(payload.subtitles[0]?.url ?? '');
+  assert.match(await selected.text(), /Xong/);
   assert.deepEqual(translatedProfiles, ['balanced']);
   assert.equal(downloads, 1);
-  releaseTranslation();
-  await new Promise((resolve) => setImmediate(resolve));
 });
 
 test('one subtitle selection waits for and returns the completed SRT', async (t) => {
