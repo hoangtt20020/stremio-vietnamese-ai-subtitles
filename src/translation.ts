@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { parseSrt, planChunks, serializeSrt, stableCuePayload, type CueChunk } from './srt.js';
 import type { CacheStore, Cue, DialogueBible, JsonModel, TranslationArtifact, TranslationMetrics, TranslationProfile, TranslationRequest } from './types.js';
 
-const PIPELINE_VERSION = '2.1.0';
+const PIPELINE_VERSION = '2.2.0';
 const CONTEXT_PROMPT_VERSION = 'dialogue-bible-v1';
 const TRANSLATION_PROMPT_VERSION = 'contextual-translation-v2';
 const MAX_REPAIRED_CHUNKS = 2;
@@ -143,12 +143,16 @@ export class SubtitleTranslationModule {
     metrics.repairMs = Date.now() - repairStarted;
 
     const translated = repaired.flatMap((chunk) => chunk.cues);
-    const degradedIndexes = repaired.flatMap((chunk) => chunk.degradedIndexes);
-    if (degradedIndexes.length) metrics.fallbackReason ??= 'partial-output-fallback';
-    this.assertComplete(cues, translated);
-    const srt = serializeSrt(translated);
+    const finalReconciliation = this.reconcileOutput(cues,
+      translated.map((cue) => ({ index: cue.index, text: cue.text })));
+    const degradedIndexes = new Set([
+      ...repaired.flatMap((chunk) => chunk.degradedIndexes),
+      ...finalReconciliation.missingIndexes,
+    ]);
+    if (degradedIndexes.size) metrics.fallbackReason ??= 'partial-output-fallback';
+    const srt = serializeSrt(finalReconciliation.cues);
 
-    if (!degradedIndexes.length && effectiveProfile === request.profile) {
+    if (!degradedIndexes.size && effectiveProfile === request.profile) {
       await this.dependencies.cache.set(finalKey, srt);
     }
     metrics.totalMs = Date.now() - started;
@@ -271,11 +275,13 @@ export class SubtitleTranslationModule {
 
   private assessRepair(source: Cue[], translated: ChunkTranslation): RepairAssessment {
     const joined = translated.cues.map((cue) => cue.text).join(' ');
-    const sourceText = source.map((cue) => cue.text).join(' ');
-    const generic = joined.match(/\b(?:tôi|bạn)\b/giu)?.length ?? 0;
-    const sourcePronouns = sourceText.match(/\b(?:i|me|my|mine|you|your|yours)\b/gi)?.length ?? 0;
-    const genericThreshold = Math.max(8, Math.ceil(translated.cues.length * 0.2));
     const englishMarkers = joined.match(/\b(?:the|and|you|are|what|with|this|that|have|not)\b/gi)?.length ?? 0;
+    const rawEnglishLines = source.reduce((count, cue, index) => {
+      const normalize = (text: string): string => text.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+      const original = normalize(cue.text);
+      const translatedText = normalize(translated.cues[index]?.text ?? '');
+      return count + (original.length >= 4 && /[a-z]{3}/i.test(original) && original === translatedText ? 1 : 0);
+    }, 0);
     const missingFormatting = source.some((cue, index) => {
       const tags = cue.text.match(/<[^>]+>/g) ?? [];
       return tags.some((tag) => !translated.cues[index]?.text.includes(tag));
@@ -283,15 +289,7 @@ export class SubtitleTranslationModule {
 
     let score = 0;
     const reasons: string[] = [];
-    if (generic >= genericThreshold) {
-      score += 1;
-      reasons.push('generic-pronoun-density');
-      if (generic > sourcePronouns + 2) {
-        score += 2;
-        reasons.push('generic-pronoun-overuse');
-      }
-    }
-    if (englishMarkers >= 2) {
+    if (englishMarkers >= 2 || rawEnglishLines > 0) {
       score += 3;
       reasons.push('english-leakage');
     }
@@ -370,13 +368,6 @@ export class SubtitleTranslationModule {
       accepted: [...accepted].map(([index, text]) => ({ index, text })),
       missingIndexes,
     };
-  }
-
-  private assertComplete(source: Cue[], translated: Cue[]): void {
-    if (source.length !== translated.length || translated.some((cue, index) =>
-      cue.index !== source[index]?.index || cue.timing !== source[index]?.timing || !cue.text.trim())) {
-      throw new Error('Translated subtitle failed structural validation');
-    }
   }
 
   private async parallelMap<T, R>(items: T[], concurrency: number,

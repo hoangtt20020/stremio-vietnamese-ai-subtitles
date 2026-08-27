@@ -6,7 +6,7 @@ import { JobGate, SubtitleTranslationModule } from './translation.js';
 import type { OpenSubtitlesAdapter } from './opensubtitles.js';
 
 export const manifest = {
-  id: 'community.vietnamese-ai-subtitles', version: '2.1.0', name: 'Vietnamese AI Subtitles v2',
+  id: 'community.vietnamese-ai-subtitles', version: '2.2.0', name: 'Vietnamese AI Subtitles v2',
   description: 'Phụ đề tiếng Việt theo ngữ cảnh: Cân bằng, Nhanh hoặc Tối đa',
   resources: [{ name: 'subtitles', types: ['movie', 'series'], idPrefixes: ['tt'] }],
   types: ['movie', 'series'], catalogs: [], behaviorHints: { configurable: false },
@@ -84,6 +84,22 @@ export function createApp(deps: {
     jobs.set(jobKey, job); return job;
   }
 
+  function prefetchBalanced(fileId: number, media: MediaIdentity): void {
+    const jobKey = `${fileId}:balanced`;
+    if (jobs.has(jobKey)) return;
+
+    const gate = deps.gate.status();
+    if (gate.queued >= 1 || jobs.size >= gate.maximum + 1) {
+      logger.info('Balanced prefetch skipped', { fileId, reason: 'queue-capacity' });
+      return;
+    }
+
+    void makeSubtitle(fileId, 'balanced', media).catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      logger.warn('Balanced prefetch failed', { fileId, message: message.slice(0, 160) });
+    });
+  }
+
   return http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? '/', `http://${req.headers.host || 'localhost'}`);
@@ -107,9 +123,12 @@ export function createApp(deps: {
           if (media.season) query.set('season', String(media.season)); if (media.episode) query.set('episode', String(media.episode));
           return subtitleChoices().map((choice) => ({ id: `vi-ai-v2-${choice.profile}-${source.fileId}`, lang: 'vie',
             label: choice.label, name: choice.label,
-            url: `${origin}${basePath}/subtitle/${source.fileId}/${choice.profile}.srt?${query}&v=6` }));
+            url: `${origin}${basePath}/subtitle/${source.fileId}/${choice.profile}.srt?${query}&v=7` }));
         });
-        return json(res, 200, { subtitles });
+        json(res, 200, { subtitles });
+        const defaultSource = sources[0];
+        if (defaultSource) setImmediate(() => prefetchBalanced(defaultSource.fileId, media));
+        return;
       }
 
       match = url.pathname.match(new RegExp(`^${basePath}/subtitle/(\\d+)(?:/(balanced|fast|maximum))?\\.srt$`));
@@ -124,7 +143,16 @@ export function createApp(deps: {
           const result = await waitForClient(makeSubtitle(Number(match[1]), profile, media), deps.config.clientDeadlineMs);
           if (result === CLIENT_DEADLINE) {
             subtitleStatus = 'processing'; cacheControl = 'no-store';
-            srt = '1\n00:00:00,000 --> 00:00:20,000\nPhụ đề AI đang được dịch. Vui lòng chọn lại phụ đề này sau ít phút.\n';
+            srt = [
+              '1',
+              '00:00:01,000 --> 00:00:15,000',
+              '[AI] Đang dịch phụ đề Tiếng Việt... Vui lòng giữ phát hoặc chọn lại sau giây lát.',
+              '',
+              '2',
+              '00:00:15,500 --> 00:00:30,000',
+              '[AI] Tiến trình đang xử lý trên Railway. Phụ đề đầy đủ sẽ sẵn sàng ngay sau khi hoàn tất.',
+              '',
+            ].join('\n');
           } else {
             srt = result;
           }

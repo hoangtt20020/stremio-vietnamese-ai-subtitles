@@ -6,7 +6,7 @@ Stremio subtitle addon translating English subtitles into contextual Vietnamese.
 - **AI Nhanh** — Flash-Lite translation with neighbouring dialogue context and no global analysis.
 - **AI Tối đa** — Gemini Flash performs analysis, translation and review. It is never preloaded automatically.
 
-The addon preserves the existing addon ID and access-key manifest route. Listing subtitles never starts translation; only the profile selected by Stremio is generated.
+The addon preserves the existing addon ID and access-key manifest route. Listing subtitles starts one deduplicated, queue-limited Balanced translation in the background. Fast and Maximum remain explicit choices and are never eagerly generated.
 
 Each subtitle response keeps the valid Vietnamese language code `vie` and supplies an explicit `label` for Cân bằng, Nhanh and Tối đa. Current Stremio clients render that label so tracks remain distinguishable without breaking Android language handling; older clients that predate subtitle-label support may still show only the language and addon name.
 
@@ -14,7 +14,7 @@ Each subtitle response keeps the valid Vietnamese language code `vie` and suppli
 
 The defaults target Railway Free (1 vCPU / 512 MB RAM / 0.5 GB volume): one active title, three model requests in flight inside that title, and a 350 MB LRU-style cache ceiling. Mount the Railway volume at the directory configured by `CACHE_DIR`.
 
-Cold-cache subtitle requests wait up to `CLIENT_DEADLINE_MS` (22 seconds by default). If translation is still running, the client receives a short non-cacheable processing subtitle while the deduplicated job continues in the background; selecting the same profile again reuses that job or its completed cache.
+Cold-cache subtitle requests wait up to `CLIENT_DEADLINE_MS` (750 ms by default). If translation is still running, the client receives a two-cue, non-cacheable processing subtitle while the deduplicated job continues in the background. Stremio cannot replace an SRT response that it has already loaded, so eager prefetch is what normally makes the first selection ready; when a cold job exceeds the available lead time, selecting the same profile again reuses the completed cache.
 
 Copy `.env.example` into Railway variables and keep every secret server-side. `GEMINI_MODEL` remains supported as a legacy alias for `GEMINI_TRANSLATION_MODEL`.
 

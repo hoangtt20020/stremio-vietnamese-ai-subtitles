@@ -88,3 +88,29 @@ test('repair scoring limits a title to at most two repaired chunks', async () =>
   assert.equal(result.metrics.repairedChunks, 2);
   assert.equal(repairCalls, 2);
 });
+
+test('generic tôi/bạn wording alone never triggers a repair call', async () => {
+  const pronounSrt = Array.from({ length: 40 }, (_, index) => {
+    const cue = index + 1;
+    return `${cue}\n00:00:${String(index % 60).padStart(2, '0')},000 --> 00:00:${String(index % 60).padStart(2, '0')},900\nHello there ${cue}.`;
+  }).join('\n\n');
+  let repairCalls = 0;
+  const model: JsonModel = {
+    async generateJson<T>({ prompt }: { model: string; prompt: string; schema: Record<string, unknown>; temperature?: number }): Promise<T> {
+      if (prompt.startsWith('Create a compact')) {
+        return { tone: ['trung tính'], characters: [], relationships: [], glossary: [], scenes: [], uncertainties: [] } as T;
+      }
+      if (prompt.startsWith('Audit and revise')) repairCalls += 1;
+      const marker = prompt.startsWith('Audit and revise') ? 'ENGLISH=' : 'TARGET=';
+      const line = prompt.split('\n').find((part) => part.startsWith(marker)) ?? `${marker}[]`;
+      const items = JSON.parse(line.slice(marker.length)) as Array<{ index: number }>;
+      return items.map((item) => ({ index: item.index, text: 'Tôi đã nói với bạn, tôi sẽ giúp bạn.' })) as T;
+    },
+  };
+
+  const result = await moduleWith(model).translate({ sourceId: 'pronouns', sourceText: pronounSrt,
+    media: { type: 'movie', imdbId: 'tt3' }, profile: 'maximum' });
+
+  assert.equal(result.metrics.repairedChunks, 0);
+  assert.equal(repairCalls, 0);
+});
