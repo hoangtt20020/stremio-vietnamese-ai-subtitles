@@ -5,6 +5,7 @@ import { MemoryCacheAdapter } from '../src/cache.js';
 import type { AppConfig } from '../src/config.js';
 import { JobGate, SubtitleTranslationModule } from '../src/translation.js';
 import type { OpenSubtitlesAdapter } from '../src/opensubtitles.js';
+import type { DirectSubtitleAdapter } from '../src/direct-subtitles.js';
 
 class TrackingMemoryCache extends MemoryCacheAdapter {
   readonly writes: Array<{ key: string; value: string }> = [];
@@ -107,3 +108,40 @@ test('one subtitle selection waits for and returns the completed SRT', async (t)
   assert.equal(response.headers.get('x-subtitle-status'), 'ready');
   assert.equal(completed, true);
 });
+
+test('an explicit English stream subtitle is cached and preferred over OpenSubtitles', async (t) => {
+  const config: AppConfig = {
+    port: 0, geminiKey: 'test', translationModel: 'lite', contextModel: 'strong', repairModel: 'strong',
+    opensubtitlesKey: 'test', opensubtitlesUsername: '', opensubtitlesPassword: '', opensubtitlesUserAgent: 'test',
+    accessKey: '1234567890abcdef', cacheDir: '.', cacheTtlDays: 1, cacheMaxBytes: 1024,
+    translationConcurrency: 2, maxActiveTranslations: 1, requestIntervalMs: 0, clientDeadlineMs: 180_000,
+    publicBaseUrl: '', missing: [],
+  };
+  const cache = new TrackingMemoryCache(); let searches = 0; let openSubtitleDownloads = 0; let directDownloads = 0;
+  const opensubtitles = {
+    async search() { searches += 1; return []; },
+    async download() { openSubtitleDownloads += 1; return 'unexpected'; },
+  } as unknown as OpenSubtitlesAdapter;
+  const directSubtitles = { async download() {
+    directDownloads += 1; return '1\n00:00:00,000 --> 00:00:01,000\nDirect English\n';
+  } } as unknown as DirectSubtitleAdapter;
+  const translator = { async translate(request: { sourceId: string; sourceText: string; profile: string }) {
+    assert.match(request.sourceId, /^direct-/); assert.match(request.sourceText, /Direct English/);
+    return { srt: '1\n00:00:00,000 --> 00:00:01,000\nTiếng Việt trực tiếp\n', requestedProfile: request.profile,
+      effectiveProfile: request.profile, sourceHash: 'hash', cacheHit: false,
+      metrics: { totalMs: 1, analysisMs: 0, translationMs: 1, repairMs: 0, modelCalls: 1,
+        cacheHits: 0, cacheMisses: 1, chunks: 1, repairedChunks: 0 } };
+  } } as unknown as SubtitleTranslationModule;
+  const server = createApp({ config, opensubtitles, directSubtitles, translator, cache, gate: new JobGate(1),
+    logger: { info() {}, warn() {}, error() {} } });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve)); t.after(() => server.close());
+  const address = server.address(); if (!address || typeof address === 'string') throw new Error('missing test address');
+  const base = `http://127.0.0.1:${address.port}/1234567890abcdef`;
+  const extra = `videoId=tt123:1:2&englishSubtitleUrl=${encodeURIComponent('https://cdn.example/episode.vtt')}&filename=episode.mkv`;
+  const listing = await fetch(`${base}/subtitles/series/tt123/${encodeURIComponent(extra)}.json`);
+  const payload = await listing.json() as { subtitles: Array<{ url: string }> };
+  assert.equal(payload.subtitles.length, 3); assert.match(payload.subtitles[0]?.url ?? '', /subtitle\/direct-/);
+  const response = await fetch(payload.subtitles[0]?.url ?? ''); assert.match(await response.text(), /Tiếng Việt trực tiếp/);
+  assert.equal(searches, 0); assert.equal(openSubtitleDownloads, 0); assert.equal(directDownloads, 1);
+});
+

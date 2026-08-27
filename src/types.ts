@@ -5,6 +5,7 @@ export interface Cue { index: number; timing: string; text: string }
 export interface MediaIdentity {
   type: MediaType; imdbId: string; season?: number; episode?: number; title?: string;
   movieHash?: string; movieByteSize?: string; filename?: string;
+  englishSubtitleUrl?: string;
 }
 export interface SubtitleSource {
   fileId: number; fileName: string; release: string; downloads: number; hearingImpaired: boolean;
@@ -46,3 +47,4 @@ export interface CacheStore {
   stats(): Promise<{ entries: number; bytes: number; maxBytes: number }>;
   prune(): Promise<void>;
 }
+
