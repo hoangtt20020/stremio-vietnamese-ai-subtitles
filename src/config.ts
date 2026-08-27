@@ -35,3 +35,4 @@ export function loadConfig(): AppConfig {
   if (!config.accessKey || config.accessKey.length < 16) config.missing.push('ADDON_ACCESS_KEY (minimum 16 characters)');
   return config;
 }
+
