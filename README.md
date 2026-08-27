@@ -8,6 +8,8 @@ Stremio subtitle addon translating English subtitles into contextual Vietnamese.
 
 The addon preserves the existing addon ID and access-key manifest route. Listing subtitles never starts translation; only the profile selected by Stremio is generated.
 
+Each subtitle response keeps the valid Vietnamese language code `vie` and supplies an explicit `label` for Cân bằng, Nhanh and Tối đa. Current Stremio clients render that label so tracks remain distinguishable without breaking Android language handling; older clients that predate subtitle-label support may still show only the language and addon name.
+
 ## Railway defaults
 
 The defaults target Railway Free (1 vCPU / 512 MB RAM / 0.5 GB volume): one active title, three model requests in flight inside that title, and a 350 MB LRU-style cache ceiling. Mount the Railway volume at the directory configured by `CACHE_DIR`.

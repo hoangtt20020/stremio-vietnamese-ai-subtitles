@@ -26,10 +26,14 @@ test('manifest, CORS and profile ordering follow Stremio HTTP transport', async 
   const base = `http://127.0.0.1:${address.port}/1234567890abcdef`;
   const manifestResponse = await fetch(`${base}/manifest.json`);
   assert.equal(manifestResponse.status, 200); assert.equal(manifestResponse.headers.get('access-control-allow-origin'), '*');
-  assert.equal((await manifestResponse.json() as { version: string }).version, '2.0.0');
+  assert.equal((await manifestResponse.json() as { version: string }).version, '2.0.1');
   const catalogResponse = await fetch(`${base}/subtitles/movie/tt10872600.json`);
-  const payload = await catalogResponse.json() as { subtitles: Array<{ name: string; url: string }> };
+  const payload = await catalogResponse.json() as { subtitles: Array<{ lang: string; label: string; name: string; url: string }> };
   assert.equal(payload.subtitles.length, 3); assert.match(payload.subtitles[0]?.name ?? '', /Khuyến nghị/);
+  assert.deepEqual(payload.subtitles.map((item) => item.label), [
+    '🇻🇳 AI Cân bằng · Khuyến nghị', '🇻🇳 AI Nhanh', '🇻🇳 AI Tối đa',
+  ]);
+  assert.ok(payload.subtitles.every((item) => item.lang === 'vie'));
   assert.match(payload.subtitles[0]?.url ?? '', /balanced\.srt/); assert.match(payload.subtitles[2]?.url ?? '', /maximum\.srt/);
   const cors = await fetch(`${base}/manifest.json`, { method: 'OPTIONS' }); assert.equal(cors.status, 204);
 });

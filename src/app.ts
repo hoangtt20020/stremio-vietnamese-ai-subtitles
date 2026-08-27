@@ -1,22 +1,22 @@
 import http, { type ServerResponse } from 'node:http';
 import { URL } from 'node:url';
 import type { AppConfig } from './config.js';
-import type { CacheStore, MediaIdentity, SubtitleSource, TranslationProfile } from './types.js';
+import type { CacheStore, MediaIdentity, TranslationProfile } from './types.js';
 import { JobGate, SubtitleTranslationModule } from './translation.js';
 import type { OpenSubtitlesAdapter } from './opensubtitles.js';
 
 export const manifest = {
-  id: 'community.vietnamese-ai-subtitles', version: '2.0.0', name: 'Vietnamese AI Subtitles v2',
+  id: 'community.vietnamese-ai-subtitles', version: '2.0.1', name: 'Vietnamese AI Subtitles v2',
   description: 'Phụ đề tiếng Việt theo ngữ cảnh: Cân bằng, Nhanh hoặc Tối đa',
   resources: [{ name: 'subtitles', types: ['movie', 'series'], idPrefixes: ['tt'] }],
   types: ['movie', 'series'], catalogs: [], behaviorHints: { configurable: false },
 };
 
-export function subtitleChoices(source: SubtitleSource): Array<{ profile: TranslationProfile; name: string }> {
+export function subtitleChoices(): Array<{ profile: TranslationProfile; label: string }> {
   return [
-    { profile: 'balanced', name: '🇻🇳 AI Cân bằng · Khuyến nghị' },
-    { profile: 'fast', name: '🇻🇳 AI Nhanh' },
-    { profile: 'maximum', name: '🇻🇳 AI Tối đa' },
+    { profile: 'balanced', label: '🇻🇳 AI Cân bằng · Khuyến nghị' },
+    { profile: 'fast', label: '🇻🇳 AI Nhanh' },
+    { profile: 'maximum', label: '🇻🇳 AI Tối đa' },
   ];
 }
 
@@ -90,7 +90,8 @@ export function createApp(deps: {
         const subtitles = sources.flatMap((source) => {
           const title = source.release || source.fileName; const query = new URLSearchParams({ type: media.type, imdbId: media.imdbId, title });
           if (media.season) query.set('season', String(media.season)); if (media.episode) query.set('episode', String(media.episode));
-          return subtitleChoices(source).map((choice) => ({ id: `vi-ai-v2-${choice.profile}-${source.fileId}`, lang: 'vie', name: choice.name,
+          return subtitleChoices().map((choice) => ({ id: `vi-ai-v2-${choice.profile}-${source.fileId}`, lang: 'vie',
+            label: choice.label, name: choice.label,
             url: `${origin}${basePath}/subtitle/${source.fileId}/${choice.profile}.srt?${query}&v=6` }));
         });
         return json(res, 200, { subtitles });

@@ -3,9 +3,12 @@ import test from 'node:test';
 import { manifest, parseVideo, subtitleChoices } from '../src/app.js';
 
 test('Stremio exposes Balanced first, Fast second and Maximum only as an explicit choice', () => {
-  const choices = subtitleChoices({ fileId: 1, fileName: 'x.srt', release: '', downloads: 0, hearingImpaired: false });
+  const choices = subtitleChoices();
   assert.deepEqual(choices.map((x) => x.profile), ['balanced', 'fast', 'maximum']);
-  assert.match(choices[0]?.name ?? '', /Khuyến nghị/); assert.equal(manifest.version, '2.0.0');
+  assert.deepEqual(choices.map((x) => x.label), [
+    '🇻🇳 AI Cân bằng · Khuyến nghị', '🇻🇳 AI Nhanh', '🇻🇳 AI Tối đa',
+  ]);
+  assert.equal(manifest.version, '2.0.1');
 });
 
 test('series identity keeps season and episode', () => {
