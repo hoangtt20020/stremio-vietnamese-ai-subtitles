@@ -8,7 +8,7 @@ test('Stremio exposes Balanced first, Fast second and Maximum only as an explici
   assert.deepEqual(choices.map((x) => x.label), [
     '🇻🇳 AI Cân bằng · Khuyến nghị', '🇻🇳 AI Nhanh', '🇻🇳 AI Tối đa',
   ]);
-  assert.equal(manifest.version, '2.0.1');
+  assert.equal(manifest.version, '2.1.0');
 });
 
 test('series identity keeps season and episode', () => {

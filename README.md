@@ -14,6 +14,8 @@ Each subtitle response keeps the valid Vietnamese language code `vie` and suppli
 
 The defaults target Railway Free (1 vCPU / 512 MB RAM / 0.5 GB volume): one active title, three model requests in flight inside that title, and a 350 MB LRU-style cache ceiling. Mount the Railway volume at the directory configured by `CACHE_DIR`.
 
+Cold-cache subtitle requests wait up to `CLIENT_DEADLINE_MS` (22 seconds by default). If translation is still running, the client receives a short non-cacheable processing subtitle while the deduplicated job continues in the background; selecting the same profile again reuses that job or its completed cache.
+
 Copy `.env.example` into Railway variables and keep every secret server-side. `GEMINI_MODEL` remains supported as a legacy alias for `GEMINI_TRANSLATION_MODEL`.
 
 ## Commands

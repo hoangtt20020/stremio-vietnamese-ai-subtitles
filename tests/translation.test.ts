@@ -36,3 +36,55 @@ test('Balanced automatically falls back to Fast when context analysis fails', as
   const result = await moduleWith(new FakeModel(true)).translate({ sourceId: '1', sourceText: srt, media: { type: 'movie', imdbId: 'tt1' }, profile: 'balanced' });
   assert.equal(result.effectiveProfile, 'fast'); assert.equal(result.metrics.fallbackReason, 'context-analysis-failed');
 });
+
+test('incomplete Gemini output preserves valid translations and falls back per missing cue', async () => {
+  let translationCalls = 0;
+  const model: JsonModel = {
+    async generateJson<T>({ prompt }: { model: string; prompt: string; schema: Record<string, unknown>; temperature?: number }): Promise<T> {
+      if (!prompt.includes('TARGET=')) return [] as T;
+      translationCalls += 1;
+      const targetLine = prompt.split('\n').find((line) => line.startsWith('TARGET=')) ?? 'TARGET=[]';
+      const target = JSON.parse(targetLine.slice('TARGET='.length)) as Array<{ index: number }>;
+      return translationCalls === 1 && target[0]
+        ? [{ index: target[0].index, text: 'Đi cùng không?' }] as T
+        : [] as T;
+    },
+  };
+
+  const result = await moduleWith(model).translate({ sourceId: '1', sourceText: srt,
+    media: { type: 'movie', imdbId: 'tt1' }, profile: 'fast' });
+
+  assert.match(result.srt, /Đi cùng không\?/);
+  assert.match(result.srt, /Yes, Peter\./);
+  assert.equal(result.metrics.fallbackReason, 'partial-output-fallback');
+});
+
+test('repair scoring limits a title to at most two repaired chunks', async () => {
+  const longSrt = Array.from({ length: 180 }, (_, index) => {
+    const cue = index + 1;
+    return `${cue}\n00:00:${String(index % 60).padStart(2, '0')},000 --> 00:00:${String(index % 60).padStart(2, '0')},900\n` +
+      `You are speaking with me in scene ${cue}. ${'dialogue '.repeat(14)}`;
+  }).join('\n\n');
+  let repairCalls = 0;
+  const model: JsonModel = {
+    async generateJson<T>({ prompt }: { model: string; prompt: string; schema: Record<string, unknown>; temperature?: number }): Promise<T> {
+      if (prompt.startsWith('Create a compact')) {
+        return { tone: ['trung tính'], characters: [], relationships: [], glossary: [], scenes: [], uncertainties: [] } as T;
+      }
+      const repair = prompt.startsWith('Audit and revise');
+      if (repair) repairCalls += 1;
+      const marker = repair ? 'ENGLISH=' : 'TARGET=';
+      const line = prompt.split('\n').find((part) => part.startsWith(marker)) ?? `${marker}[]`;
+      const items = JSON.parse(line.slice(marker.length)) as Array<{ index: number }>;
+      return items.map((item) => ({ index: item.index,
+        text: repair ? `Bản sửa ${item.index}` : 'the and you are what with this dialogue' })) as T;
+    },
+  };
+
+  const result = await moduleWith(model).translate({ sourceId: 'long', sourceText: longSrt,
+    media: { type: 'movie', imdbId: 'tt2' }, profile: 'maximum' });
+
+  assert.ok(result.metrics.chunks > 2);
+  assert.equal(result.metrics.repairedChunks, 2);
+  assert.equal(repairCalls, 2);
+});

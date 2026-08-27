@@ -7,7 +7,6 @@ import { JobGate, SubtitleTranslationModule } from './translation.js';
 
 const config = loadConfig();
 const cache = new FileCacheAdapter(config.cacheDir, config.cacheTtlDays, config.cacheMaxBytes);
-await cache.prune();
 const model = new GeminiModelAdapter(config.geminiKey, config.requestIntervalMs);
 const translator = new SubtitleTranslationModule({ model, cache, policy: {
   contextModel: config.contextModel, translationModel: config.translationModel,
@@ -19,4 +18,8 @@ const server = createApp({ config, opensubtitles, translator, cache, gate: new J
 server.listen(config.port, '0.0.0.0', () => {
   console.log(`Vietnamese AI Subtitles v2 listening on port ${config.port}`);
   if (config.missing.length) console.warn(`Missing configuration: ${config.missing.join(', ')}`);
+  void cache.prune().catch((error: unknown) => {
+    const message = error instanceof Error ? error.message : 'unknown error';
+    console.warn('Initial cache maintenance failed', message);
+  });
 });

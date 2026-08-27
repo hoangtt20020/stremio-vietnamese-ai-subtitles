@@ -6,7 +6,7 @@ import { JobGate, SubtitleTranslationModule } from './translation.js';
 import type { OpenSubtitlesAdapter } from './opensubtitles.js';
 
 export const manifest = {
-  id: 'community.vietnamese-ai-subtitles', version: '2.0.1', name: 'Vietnamese AI Subtitles v2',
+  id: 'community.vietnamese-ai-subtitles', version: '2.1.0', name: 'Vietnamese AI Subtitles v2',
   description: 'Phụ đề tiếng Việt theo ngữ cảnh: Cân bằng, Nhanh hoặc Tối đa',
   resources: [{ name: 'subtitles', types: ['movie', 'series'], idPrefixes: ['tt'] }],
   types: ['movie', 'series'], catalogs: [], behaviorHints: { configurable: false },
@@ -23,6 +23,21 @@ export function subtitleChoices(): Array<{ profile: TranslationProfile; label: s
 function json(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(body));
+}
+
+const CLIENT_DEADLINE = Symbol('client-deadline');
+
+async function waitForClient<T>(job: Promise<T>, timeoutMs: number): Promise<T | typeof CLIENT_DEADLINE> {
+  let timer: NodeJS.Timeout | null = null;
+  const deadline = new Promise<typeof CLIENT_DEADLINE>((resolve) => {
+    timer = setTimeout(() => resolve(CLIENT_DEADLINE), timeoutMs);
+    timer.unref();
+  });
+  try {
+    return await Promise.race([job, deadline]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 export function parseVideo(type: string, id: string, extra = ''): MediaIdentity {
@@ -76,7 +91,7 @@ export function createApp(deps: {
       if (url.pathname === '/health') return json(res, 200, { ok: true, configured: !deps.config.missing.length,
         missing: deps.config.missing, profiles: ['balanced', 'fast', 'maximum'], models: {
           context: deps.config.contextModel, translation: deps.config.translationModel, repair: deps.config.repairModel },
-        cache: await deps.cache.stats(), jobs: deps.gate.status(), activity });
+        clientDeadlineMs: deps.config.clientDeadlineMs, cache: await deps.cache.stats(), jobs: deps.gate.status(), activity });
       if (url.pathname === '/') return json(res, 200, { name: manifest.name, status: 'online', version: manifest.version });
       if (!url.pathname.startsWith(`${basePath}/`)) return json(res, 404, { error: 'Not found' });
       if (deps.config.missing.length) return json(res, 503, { error: 'Server configuration is incomplete', missing: deps.config.missing });
@@ -104,16 +119,26 @@ export function createApp(deps: {
         const season = Number(url.searchParams.get('season')); const episode = Number(url.searchParams.get('episode'));
         if (season) media.season = season; if (episode) media.episode = episode;
         const title = url.searchParams.get('title'); if (title) media.title = title;
-        let srt: string; let cacheControl = 'public, max-age=2592000';
-        try { srt = await makeSubtitle(Number(match[1]), profile, media); }
+        let srt: string; let cacheControl = 'public, max-age=2592000'; let subtitleStatus = 'ready';
+        try {
+          const result = await waitForClient(makeSubtitle(Number(match[1]), profile, media), deps.config.clientDeadlineMs);
+          if (result === CLIENT_DEADLINE) {
+            subtitleStatus = 'processing'; cacheControl = 'no-store';
+            srt = '1\n00:00:00,000 --> 00:00:20,000\nPhụ đề AI đang được dịch. Vui lòng chọn lại phụ đề này sau ít phút.\n';
+          } else {
+            srt = result;
+          }
+        }
         catch (error) {
+          subtitleStatus = 'error';
           logger.error('Subtitle generation failed', error instanceof Error ? error.message : 'unknown'); cacheControl = 'no-store';
           const message = error instanceof Error && /429/.test(error.message)
             ? 'Gemini đang tạm giới hạn tốc độ. Vui lòng chọn AI Nhanh hoặc thử lại sau.'
             : 'Không thể tạo phụ đề AI. Vui lòng thử lại sau.';
           srt = `1\n00:00:00,000 --> 00:00:12,000\n${message}\n`;
         }
-        res.writeHead(200, { 'Content-Type': 'application/x-subrip; charset=utf-8', 'Access-Control-Allow-Origin': '*', 'Cache-Control': cacheControl });
+        res.writeHead(200, { 'Content-Type': 'application/x-subrip; charset=utf-8', 'Access-Control-Allow-Origin': '*',
+          'Cache-Control': cacheControl, 'X-Subtitle-Status': subtitleStatus });
         return res.end(srt);
       }
       return json(res, 404, { error: 'Not found' });
