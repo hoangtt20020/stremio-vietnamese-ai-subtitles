@@ -126,22 +126,6 @@ export function createApp(deps: {
     jobs.set(jobKey, job); return job;
   }
 
-  function prefetchBalanced(sourceId: string, media: MediaIdentity): void {
-    const jobKey = `${sourceId}:balanced`;
-    if (jobs.has(jobKey)) return;
-
-    const gate = deps.gate.status();
-    if (gate.queued >= 1 || jobs.size >= gate.maximum + 1) {
-      logger.info('Balanced prefetch skipped', { sourceId, reason: 'queue-capacity' });
-      return;
-    }
-
-    void makeSubtitle(sourceId, 'balanced', media).catch((error: unknown) => {
-      const message = error instanceof Error ? error.message : 'Unknown error';
-      logger.warn('Balanced prefetch failed', { sourceId, message: message.slice(0, 160) });
-    });
-  }
-
   return http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? '/', `http://${req.headers.host || 'localhost'}`);
@@ -167,10 +151,7 @@ export function createApp(deps: {
             label: choice.label, name: choice.label,
             url: `${origin}${basePath}/subtitle/${source.id}/${choice.profile}.srt?${query}&v=9` }));
         });
-        json(res, 200, { subtitles });
-        const defaultSource = sources[0];
-        if (defaultSource) setImmediate(() => prefetchBalanced(defaultSource.id, media));
-        return;
+        return json(res, 200, { subtitles });
       }
 
       match = url.pathname.match(new RegExp(`^${basePath}/subtitle/([a-z0-9-]+)(?:/(balanced|fast|maximum))?\\.srt$`));
