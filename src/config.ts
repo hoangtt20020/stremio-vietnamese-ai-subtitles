@@ -27,7 +27,7 @@ export function loadConfig(): AppConfig {
     translationConcurrency: integer('TRANSLATION_CONCURRENCY', 3, 1, 4),
     maxActiveTranslations: integer('MAX_ACTIVE_TRANSLATIONS', 1, 1, 2),
     requestIntervalMs: integer('GEMINI_REQUEST_INTERVAL_MS', 750, 0, 10000),
-    clientDeadlineMs: integer('CLIENT_DEADLINE_MS', 750, 100, 900),
+    clientDeadlineMs: integer('CLIENT_DEADLINE_MS', 180_000, 30_000, 300_000),
     publicBaseUrl: (process.env.PUBLIC_BASE_URL ?? '').replace(/\/$/, ''), missing: [],
   };
   if (!config.geminiKey) config.missing.push('GEMINI_API_KEY');

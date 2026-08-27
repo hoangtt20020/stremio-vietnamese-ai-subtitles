@@ -6,7 +6,7 @@ import { JobGate, SubtitleTranslationModule } from './translation.js';
 import type { OpenSubtitlesAdapter } from './opensubtitles.js';
 
 export const manifest = {
-  id: 'community.vietnamese-ai-subtitles', version: '2.2.0', name: 'Vietnamese AI Subtitles v2',
+  id: 'community.vietnamese-ai-subtitles', version: '2.2.1', name: 'Vietnamese AI Subtitles v2',
   description: 'Phụ đề tiếng Việt theo ngữ cảnh: Cân bằng, Nhanh hoặc Tối đa',
   resources: [{ name: 'subtitles', types: ['movie', 'series'], idPrefixes: ['tt'] }],
   types: ['movie', 'series'], catalogs: [], behaviorHints: { configurable: false },
@@ -123,7 +123,7 @@ export function createApp(deps: {
           if (media.season) query.set('season', String(media.season)); if (media.episode) query.set('episode', String(media.episode));
           return subtitleChoices().map((choice) => ({ id: `vi-ai-v2-${choice.profile}-${source.fileId}`, lang: 'vie',
             label: choice.label, name: choice.label,
-            url: `${origin}${basePath}/subtitle/${source.fileId}/${choice.profile}.srt?${query}&v=7` }));
+            url: `${origin}${basePath}/subtitle/${source.fileId}/${choice.profile}.srt?${query}&v=8` }));
         });
         json(res, 200, { subtitles });
         const defaultSource = sources[0];
@@ -142,17 +142,8 @@ export function createApp(deps: {
         try {
           const result = await waitForClient(makeSubtitle(Number(match[1]), profile, media), deps.config.clientDeadlineMs);
           if (result === CLIENT_DEADLINE) {
-            subtitleStatus = 'processing'; cacheControl = 'no-store';
-            srt = [
-              '1',
-              '00:00:01,000 --> 00:00:15,000',
-              '[AI] Đang dịch phụ đề Tiếng Việt... Vui lòng giữ phát hoặc chọn lại sau giây lát.',
-              '',
-              '2',
-              '00:00:15,500 --> 00:00:30,000',
-              '[AI] Tiến trình đang xử lý trên Railway. Phụ đề đầy đủ sẽ sẵn sàng ngay sau khi hoàn tất.',
-              '',
-            ].join('\n');
+            subtitleStatus = 'timeout'; cacheControl = 'no-store';
+            srt = '1\n00:00:01,000 --> 00:00:15,000\n[AI] Quá trình dịch vượt quá thời gian chờ an toàn. Job vẫn tiếp tục chạy nền.\n';
           } else {
             srt = result;
           }

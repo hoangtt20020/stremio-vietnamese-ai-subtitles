@@ -14,7 +14,7 @@ Each subtitle response keeps the valid Vietnamese language code `vie` and suppli
 
 The defaults target Railway Free (1 vCPU / 512 MB RAM / 0.5 GB volume): one active title, three model requests in flight inside that title, and a 350 MB LRU-style cache ceiling. Mount the Railway volume at the directory configured by `CACHE_DIR`.
 
-Cold-cache subtitle requests wait up to `CLIENT_DEADLINE_MS` (750 ms by default). If translation is still running, the client receives a two-cue, non-cacheable processing subtitle while the deduplicated job continues in the background. Stremio cannot replace an SRT response that it has already loaded, so eager prefetch is what normally makes the first selection ready; when a cold job exceeds the available lead time, selecting the same profile again reuses the completed cache.
+Cold-cache subtitle requests keep the selected HTTP response open for up to `CLIENT_DEADLINE_MS` (180 seconds by default), allowing Stremio to receive the completed SRT without selecting the track a second time. Eager Balanced prefetch reduces that wait. If the safety timeout is exceeded, the deduplicated translation job continues in the background and the response is marked as a non-cacheable timeout.
 
 Copy `.env.example` into Railway variables and keep every secret server-side. `GEMINI_MODEL` remains supported as a legacy alias for `GEMINI_TRANSLATION_MODEL`.
 

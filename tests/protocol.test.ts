@@ -19,7 +19,7 @@ test('manifest, CORS and profile ordering eagerly prefetch one deduplicated Bala
     port: 0, geminiKey: 'test', translationModel: 'lite', contextModel: 'strong', repairModel: 'strong',
     opensubtitlesKey: 'test', opensubtitlesUsername: '', opensubtitlesPassword: '', opensubtitlesUserAgent: 'test',
     accessKey: '1234567890abcdef', cacheDir: '.', cacheTtlDays: 1, cacheMaxBytes: 1024,
-    translationConcurrency: 3, maxActiveTranslations: 1, requestIntervalMs: 0, clientDeadlineMs: 750,
+    translationConcurrency: 3, maxActiveTranslations: 1, requestIntervalMs: 0, clientDeadlineMs: 180_000,
     publicBaseUrl: '', missing: [],
   };
   const cache = new TrackingMemoryCache();
@@ -46,7 +46,7 @@ test('manifest, CORS and profile ordering eagerly prefetch one deduplicated Bala
   const base = `http://127.0.0.1:${address.port}/1234567890abcdef`;
   const manifestResponse = await fetch(`${base}/manifest.json`);
   assert.equal(manifestResponse.status, 200); assert.equal(manifestResponse.headers.get('access-control-allow-origin'), '*');
-  assert.equal((await manifestResponse.json() as { version: string }).version, '2.2.0');
+  assert.equal((await manifestResponse.json() as { version: string }).version, '2.2.1');
   const [catalogResponse, duplicateCatalogResponse] = await Promise.all([
     fetch(`${base}/subtitles/movie/tt10872600.json`),
     fetch(`${base}/subtitles/movie/tt10872600.json`),
@@ -68,12 +68,12 @@ test('manifest, CORS and profile ordering eagerly prefetch one deduplicated Bala
   await new Promise((resolve) => setImmediate(resolve));
 });
 
-test('subtitle route returns before its client deadline while translation continues in background', async (t) => {
+test('one subtitle selection waits for and returns the completed SRT', async (t) => {
   const config: AppConfig = {
     port: 0, geminiKey: 'test', translationModel: 'lite', contextModel: 'strong', repairModel: 'strong',
     opensubtitlesKey: 'test', opensubtitlesUsername: '', opensubtitlesPassword: '', opensubtitlesUserAgent: 'test',
     accessKey: '1234567890abcdef', cacheDir: '.', cacheTtlDays: 1, cacheMaxBytes: 1024,
-    translationConcurrency: 2, maxActiveTranslations: 1, requestIntervalMs: 0, clientDeadlineMs: 15,
+    translationConcurrency: 2, maxActiveTranslations: 1, requestIntervalMs: 0, clientDeadlineMs: 180_000,
     publicBaseUrl: '', missing: [],
   };
   const cache = new TrackingMemoryCache();
@@ -100,15 +100,10 @@ test('subtitle route returns before its client deadline while translation contin
   const started = Date.now();
   const response = await fetch(`http://127.0.0.1:${address.port}/1234567890abcdef/subtitle/7/balanced.srt?type=movie&imdbId=tt1`);
   const body = await response.text();
-  assert.ok(Date.now() - started < 55);
-  assert.match(body, /Đang dịch phụ đề Tiếng Việt/);
-  assert.match(body, /Tiến trình đang xử lý trên Railway/);
-  assert.match(body, /00:00:01,000 --> 00:00:15,000/);
-  assert.match(body, /00:00:15,500 --> 00:00:30,000/);
-  assert.equal(response.headers.get('cache-control'), 'no-store');
-  assert.equal(response.headers.get('x-subtitle-status'), 'processing');
-  assert.ok(cache.writes.every(({ value }) => !value.includes('Tiến trình đang xử lý trên Railway')));
-
-  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.ok(Date.now() - started >= 50);
+  assert.match(body, /Xong/);
+  assert.doesNotMatch(body, /Đang dịch|chọn lại|Tiến trình đang xử lý/);
+  assert.equal(response.headers.get('cache-control'), 'public, max-age=2592000');
+  assert.equal(response.headers.get('x-subtitle-status'), 'ready');
   assert.equal(completed, true);
 });
