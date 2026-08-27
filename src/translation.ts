@@ -191,7 +191,7 @@ export class SubtitleTranslationModule {
     metrics.modelCalls += 1;
     const bible = safeBible(await this.dependencies.model.generateJson<DialogueBible>({
       model: this.dependencies.policy.contextModel, prompt, schema: dialogueBibleSchema,
-      timeoutMs: 60_000, maxAttempts: 2, retry429BaseMs: 5_000,
+      timeoutMs: 60_000, maxAttempts: 1,
       ...(signal ? { signal } : {}),
     }));
     await this.dependencies.cache.set(key, JSON.stringify(bible));
@@ -268,7 +268,7 @@ export class SubtitleTranslationModule {
       schema: { ...translationSchema, minItems: target.length, maxItems: target.length },
       temperature: recovery ? 0.1 : 0.2,
       timeoutMs: recovery ? 45_000 : 90_000,
-      ...(recovery ? { maxAttempts: 1 } : {}),
+      ...(recovery || model !== this.dependencies.policy.translationModel ? { maxAttempts: 1 } : {}),
       ...(signal ? { signal } : {}),
     });
   }
@@ -332,7 +332,7 @@ export class SubtitleTranslationModule {
     const output = await this.dependencies.model.generateJson<ModelOutputItem[]>({
       model: this.dependencies.policy.repairModel, prompt,
       schema: { ...translationSchema, minItems: translated.cues.length, maxItems: translated.cues.length },
-      timeoutMs: 60_000, maxAttempts: 2, retry429BaseMs: 3_000,
+      timeoutMs: 60_000, maxAttempts: 1,
       ...(signal ? { signal } : {}),
     });
     const reconciled = this.reconcileOutput(chunk.target, output, translated.cues);
@@ -408,3 +408,4 @@ export class JobGate {
     return { active: this.active, queued: this.waiters.length, maximum: this.maximum };
   }
 }
+
