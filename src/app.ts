@@ -1,9 +1,11 @@
 import http, { type ServerResponse } from 'node:http';
+import crypto from 'node:crypto';
 import { URL } from 'node:url';
 import type { AppConfig } from './config.js';
 import type { CacheStore, MediaIdentity, TranslationProfile } from './types.js';
 import { JobGate, SubtitleTranslationModule } from './translation.js';
 import type { OpenSubtitlesAdapter } from './opensubtitles.js';
+import { DirectSubtitleAdapter } from './direct-subtitles.js';
 
 export const manifest = {
   id: 'community.vietnamese-ai-subtitles', version: '2.2.1', name: 'Vietnamese AI Subtitles v2',
@@ -52,29 +54,69 @@ export function parseVideo(type: string, id: string, extra = ''): MediaIdentity 
   if (movieHash) media.movieHash = movieHash;
   const movieByteSize = params.get('videoSize'); if (movieByteSize) media.movieByteSize = movieByteSize;
   const filename = params.get('filename'); if (filename) media.filename = filename;
+  const explicitEnglishUrl = params.get('englishSubtitleUrl') ?? params.get('english_subtitle_url');
+  const genericUrl = params.get('subtitleUrl') ?? params.get('subtitle_url');
+  const genericLanguage = (params.get('subtitleLang') ?? params.get('subtitle_lang') ?? '').toLowerCase();
+  const englishUrl = explicitEnglishUrl ?? (['en', 'eng', 'english'].includes(genericLanguage) ? genericUrl : null);
+  if (englishUrl) media.englishSubtitleUrl = englishUrl;
   return media;
 }
 
+interface SourceReference { id: string; title: string }
+
 export function createApp(deps: {
   config: AppConfig; opensubtitles: OpenSubtitlesAdapter; translator: SubtitleTranslationModule;
-  cache: CacheStore; gate: JobGate; logger?: Pick<Console, 'info' | 'warn' | 'error'>;
+  cache: CacheStore; gate: JobGate; directSubtitles?: DirectSubtitleAdapter;
+  logger?: Pick<Console, 'info' | 'warn' | 'error'>;
 }): http.Server {
   const logger = deps.logger ?? console; const jobs = new Map<string, Promise<string>>();
+  const directSubtitles = deps.directSubtitles ?? new DirectSubtitleAdapter();
   const basePath = `/${encodeURIComponent(deps.config.accessKey)}`;
   const activity: Record<string, unknown> = { lastSuccessAt: null, lastErrorAt: null, lastError: null, lastMetrics: null };
 
-  async function sourceText(fileId: number): Promise<string> {
-    const key = `source:v2:${fileId}`; const cached = await deps.cache.get(key);
+  function directCacheKey(sourceId: string): string { return `source:v2:${sourceId}`; }
+
+  async function sourceText(sourceId: string): Promise<string> {
+    const key = directCacheKey(sourceId); const cached = await deps.cache.get(key);
     if (cached) return cached;
+    if (sourceId.startsWith('direct-')) throw new Error('Direct subtitle source expired before translation');
+    const fileId = Number(sourceId.replace(/^os-/, ''));
+    if (!Number.isSafeInteger(fileId) || fileId <= 0) throw new Error('Invalid subtitle source identifier');
     const text = await deps.opensubtitles.download(fileId); await deps.cache.set(key, text); return text;
   }
-  async function makeSubtitle(fileId: number, profile: TranslationProfile, media: MediaIdentity): Promise<string> {
-    const jobKey = `${fileId}:${profile}`; const existing = jobs.get(jobKey); if (existing) return existing;
+  async function prepareDirectSource(media: MediaIdentity): Promise<SourceReference | null> {
+    if (!media.englishSubtitleUrl) return null;
+    const id = `direct-${crypto.createHash('sha256').update(media.englishSubtitleUrl).digest('hex').slice(0, 32)}`;
+    const key = directCacheKey(id);
+    if (!(await deps.cache.get(key))) {
+      const text = await directSubtitles.download(media.englishSubtitleUrl);
+      await deps.cache.set(key, text);
+    }
+    return { id, title: media.filename ? `${media.filename} · English stream subtitle` : 'English stream subtitle' };
+  }
+
+  async function resolveSources(media: MediaIdentity): Promise<SourceReference[]> {
+    if (media.englishSubtitleUrl) {
+      try {
+        const direct = await prepareDirectSource(media);
+        if (direct) return [direct];
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'unknown error';
+        logger.warn('Direct English subtitle unavailable; falling back to OpenSubtitles', message.slice(0, 160));
+      }
+    }
+    return (await deps.opensubtitles.search(media)).slice(0, 1).map((source) => ({
+      id: String(source.fileId), title: source.release || source.fileName,
+    }));
+  }
+
+  async function makeSubtitle(sourceId: string, profile: TranslationProfile, media: MediaIdentity): Promise<string> {
+    const jobKey = `${sourceId}:${profile}`; const existing = jobs.get(jobKey); if (existing) return existing;
     const job = deps.gate.run(async () => {
-      const source = await sourceText(fileId);
-      const artifact = await deps.translator.translate({ sourceId: String(fileId), sourceText: source, media, profile });
+      const source = await sourceText(sourceId);
+      const artifact = await deps.translator.translate({ sourceId, sourceText: source, media, profile });
       activity.lastSuccessAt = new Date().toISOString(); activity.lastError = null; activity.lastMetrics = artifact.metrics;
-      logger.info('Translation complete', { fileId, requestedProfile: profile, effectiveProfile: artifact.effectiveProfile,
+      logger.info('Translation complete', { sourceId, requestedProfile: profile, effectiveProfile: artifact.effectiveProfile,
         cacheHit: artifact.cacheHit, totalMs: artifact.metrics.totalMs, modelCalls: artifact.metrics.modelCalls });
       return artifact.srt;
     }).catch((error: unknown) => {
@@ -84,19 +126,19 @@ export function createApp(deps: {
     jobs.set(jobKey, job); return job;
   }
 
-  function prefetchBalanced(fileId: number, media: MediaIdentity): void {
-    const jobKey = `${fileId}:balanced`;
+  function prefetchBalanced(sourceId: string, media: MediaIdentity): void {
+    const jobKey = `${sourceId}:balanced`;
     if (jobs.has(jobKey)) return;
 
     const gate = deps.gate.status();
     if (gate.queued >= 1 || jobs.size >= gate.maximum + 1) {
-      logger.info('Balanced prefetch skipped', { fileId, reason: 'queue-capacity' });
+      logger.info('Balanced prefetch skipped', { sourceId, reason: 'queue-capacity' });
       return;
     }
 
-    void makeSubtitle(fileId, 'balanced', media).catch((error: unknown) => {
+    void makeSubtitle(sourceId, 'balanced', media).catch((error: unknown) => {
       const message = error instanceof Error ? error.message : 'Unknown error';
-      logger.warn('Balanced prefetch failed', { fileId, message: message.slice(0, 160) });
+      logger.warn('Balanced prefetch failed', { sourceId, message: message.slice(0, 160) });
     });
   }
 
@@ -116,22 +158,22 @@ export function createApp(deps: {
       let match = url.pathname.match(new RegExp(`^${basePath}/subtitles/(movie|series)/([^/]+?)(?:/([^/]+))?\\.json$`));
       if (match?.[1] && match[2]) {
         const media = parseVideo(match[1], match[2], match[3]);
-        const sources = (await deps.opensubtitles.search(media)).slice(0, 1);
+        const sources = await resolveSources(media);
         const origin = deps.config.publicBaseUrl || `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers['x-forwarded-host'] || req.headers.host}`;
         const subtitles = sources.flatMap((source) => {
-          const title = source.release || source.fileName; const query = new URLSearchParams({ type: media.type, imdbId: media.imdbId, title });
+          const title = source.title; const query = new URLSearchParams({ type: media.type, imdbId: media.imdbId, title });
           if (media.season) query.set('season', String(media.season)); if (media.episode) query.set('episode', String(media.episode));
-          return subtitleChoices().map((choice) => ({ id: `vi-ai-v2-${choice.profile}-${source.fileId}`, lang: 'vie',
+          return subtitleChoices().map((choice) => ({ id: `vi-ai-v2-${choice.profile}-${source.id}`, lang: 'vie',
             label: choice.label, name: choice.label,
-            url: `${origin}${basePath}/subtitle/${source.fileId}/${choice.profile}.srt?${query}&v=8` }));
+            url: `${origin}${basePath}/subtitle/${source.id}/${choice.profile}.srt?${query}&v=9` }));
         });
         json(res, 200, { subtitles });
         const defaultSource = sources[0];
-        if (defaultSource) setImmediate(() => prefetchBalanced(defaultSource.fileId, media));
+        if (defaultSource) setImmediate(() => prefetchBalanced(defaultSource.id, media));
         return;
       }
 
-      match = url.pathname.match(new RegExp(`^${basePath}/subtitle/(\\d+)(?:/(balanced|fast|maximum))?\\.srt$`));
+      match = url.pathname.match(new RegExp(`^${basePath}/subtitle/([a-z0-9-]+)(?:/(balanced|fast|maximum))?\\.srt$`));
       if (match?.[1]) {
         const profile = (match[2] ?? 'balanced') as TranslationProfile;
         const media: MediaIdentity = { type: url.searchParams.get('type') === 'series' ? 'series' : 'movie', imdbId: url.searchParams.get('imdbId') ?? '' };
@@ -140,7 +182,7 @@ export function createApp(deps: {
         const title = url.searchParams.get('title'); if (title) media.title = title;
         let srt: string; let cacheControl = 'public, max-age=2592000'; let subtitleStatus = 'ready';
         try {
-          const result = await waitForClient(makeSubtitle(Number(match[1]), profile, media), deps.config.clientDeadlineMs);
+          const result = await waitForClient(makeSubtitle(match[1], profile, media), deps.config.clientDeadlineMs);
           if (result === CLIENT_DEADLINE) {
             subtitleStatus = 'timeout'; cacheControl = 'no-store';
             srt = '1\n00:00:01,000 --> 00:00:15,000\n[AI] Quá trình dịch vượt quá thời gian chờ an toàn. Job vẫn tiếp tục chạy nền.\n';
@@ -167,3 +209,4 @@ export function createApp(deps: {
     }
   });
 }
+
