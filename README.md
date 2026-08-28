@@ -1,20 +1,19 @@
 # Vietnamese AI Subtitles v2
 
-Stremio subtitle addon translating English subtitles into contextual Vietnamese. Version 2 offers three explicit profiles:
+Stremio subtitle addon translating English subtitles into contextual Vietnamese. Version 2.3 offers exactly two profiles:
 
-- **AI Cân bằng · Khuyến nghị** — Gemini Flash builds a cached Dialogue Bible; Flash-Lite translates in parallel; suspicious chunks receive selective repair. If context analysis is unavailable, it falls back to Fast.
-- **AI Nhanh** — Flash-Lite translation with neighbouring dialogue context and no global analysis.
-- **AI Tối đa** — Gemini Flash performs analysis, translation and review. It is never preloaded automatically.
+- **AI Cân bằng · Khuyến nghị** — builds a compact Dialogue Bible within a 15-second budget, translates with Flash-Lite, aggregates missing lines into at most one recovery request and permits at most one whole-title repair request. If context analysis is rate-limited or too slow, it immediately falls back to the Fast pipeline.
+- **AI Nhanh** — translates directly with Flash-Lite, without analysis, recovery or repair. Missing model output is safely reconciled with the original English line.
 
-The addon preserves the existing addon ID and access-key manifest route. Listing subtitles starts one deduplicated, queue-limited Balanced translation in the background. Fast and Maximum remain explicit choices and are never eagerly generated.
+The addon preserves the existing addon ID and access-key manifest route. Listing subtitles schedules one queue-limited Balanced prefetch after 2.5 seconds. Selecting either track during that window cancels the prefetch. If a translation for the same source is already running, both requests share that singleton job instead of starting duplicate Gemini pipelines.
 
-Each subtitle response keeps the valid Vietnamese language code `vie` and supplies an explicit `label` for Cân bằng, Nhanh and Tối đa. Current Stremio clients render that label so tracks remain distinguishable without breaking Android language handling; older clients that predate subtitle-label support may still show only the language and addon name.
+Each subtitle response keeps the valid Vietnamese language code `vie` and supplies an explicit `label` for Cân bằng and Nhanh. Current Stremio clients render that label so tracks remain distinguishable without breaking Android language handling; older clients that predate subtitle-label support may still show only the language and addon name.
 
 ## Railway defaults
 
-The defaults target Railway Free (1 vCPU / 512 MB RAM / 0.5 GB volume): one active title, three model requests in flight inside that title, and a 350 MB LRU-style cache ceiling. Mount the Railway volume at the directory configured by `CACHE_DIR`.
+The defaults target Railway Free (1 vCPU / 512 MB RAM / 0.5 GB volume): one active title, up to three model requests in flight inside that title, and a 350 MB LRU-style cache ceiling. A cold title is partitioned into at most five translation chunks, keeping Balanced within eight logical model calls and Fast within five. Adaptive rate limiting applies a shared cooldown after HTTP 429 and temporarily reduces concurrency from three to two, then one if throttling continues. Mount the Railway volume at the directory configured by `CACHE_DIR`.
 
-Cold-cache subtitle requests keep the selected HTTP response open for up to `CLIENT_DEADLINE_MS` (180 seconds by default), allowing Stremio to receive the completed SRT without selecting the track a second time. Eager Balanced prefetch reduces that wait. If the safety timeout is exceeded, the deduplicated translation job continues in the background and the response is marked as a non-cacheable timeout.
+Cold-cache subtitle requests keep the selected HTTP response open for up to `CLIENT_DEADLINE_MS` (180 seconds by default), allowing Stremio to receive the completed SRT without selecting the track a second time. Delayed Balanced prefetch can reduce that wait without competing with an immediate Fast selection. If the safety timeout is exceeded, the deduplicated translation job continues in the background and the response is marked as a non-cacheable timeout.
 
 Copy `.env.example` into Railway variables and keep every secret server-side. `GEMINI_MODEL` remains supported as a legacy alias for `GEMINI_TRANSLATION_MODEL`.
 

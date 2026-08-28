@@ -2,13 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { manifest, parseVideo, subtitleChoices } from '../src/app.js';
 
-test('Stremio exposes Balanced first, Fast second and Maximum only as an explicit choice', () => {
+test('Stremio exposes exactly Balanced first and Fast second', () => {
   const choices = subtitleChoices();
-  assert.deepEqual(choices.map((x) => x.profile), ['balanced', 'fast', 'maximum']);
+  assert.deepEqual(choices.map((x) => x.profile), ['balanced', 'fast']);
   assert.deepEqual(choices.map((x) => x.label), [
-    '🇻🇳 AI Cân bằng · Khuyến nghị', '🇻🇳 AI Nhanh', '🇻🇳 AI Tối đa',
+    '🇻🇳 AI Cân bằng · Khuyến nghị', '🇻🇳 AI Nhanh',
   ]);
-  assert.equal(manifest.version, '2.2.1');
+  assert.equal(manifest.version, '2.3.0');
 });
 
 test('series identity keeps season and episode', () => {

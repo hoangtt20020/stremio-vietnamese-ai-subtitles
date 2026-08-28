@@ -9,7 +9,8 @@ export interface AppConfig {
   opensubtitlesKey: string; opensubtitlesUsername: string; opensubtitlesPassword: string;
   opensubtitlesUserAgent: string; accessKey: string; cacheDir: string; cacheTtlDays: number;
   cacheMaxBytes: number; translationConcurrency: number; maxActiveTranslations: number;
-  requestIntervalMs: number; clientDeadlineMs: number; publicBaseUrl: string; missing: string[];
+  requestIntervalMs: number; geminiCooldownMs: number; clientDeadlineMs: number; prefetchDelayMs: number;
+  publicBaseUrl: string; missing: string[];
 }
 export function loadConfig(): AppConfig {
   const config: AppConfig = {
@@ -27,7 +28,9 @@ export function loadConfig(): AppConfig {
     translationConcurrency: integer('TRANSLATION_CONCURRENCY', 3, 1, 4),
     maxActiveTranslations: integer('MAX_ACTIVE_TRANSLATIONS', 1, 1, 2),
     requestIntervalMs: integer('GEMINI_REQUEST_INTERVAL_MS', 750, 0, 10000),
+    geminiCooldownMs: integer('GEMINI_COOLDOWN_MS', 2_500, 0, 30_000),
     clientDeadlineMs: integer('CLIENT_DEADLINE_MS', 180_000, 30_000, 300_000),
+    prefetchDelayMs: integer('PREFETCH_DELAY_MS', 2_500, 0, 30_000),
     publicBaseUrl: (process.env.PUBLIC_BASE_URL ?? '').replace(/\/$/, ''), missing: [],
   };
   if (!config.geminiKey) config.missing.push('GEMINI_API_KEY');

@@ -10,7 +10,8 @@ test('SRT parse and serialize preserve cue timing and order', () => {
 
 test('chunk planner adds context without duplicating target cues', () => {
   const cues = Array.from({ length: 30 }, (_, index) => ({ index, timing: '00:00:00,000 --> 00:00:01,000', text: `line ${index}` }));
-  const chunks = planChunks(cues, 300, 2, 2);
+  const chunks = planChunks(cues, { targetChars: 300, maxChunks: 5, overlapBefore: 2, overlapAfter: 2 });
   assert.ok(chunks.length > 1); assert.deepEqual(chunks.flatMap((c) => c.target.map((x) => x.index)), cues.map((x) => x.index));
   assert.ok((chunks[1]?.before.length ?? 0) > 0);
+  assert.ok(chunks.length <= 5);
 });
