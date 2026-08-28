@@ -2,120 +2,142 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MemoryCacheAdapter } from '../src/cache.js';
 import { SubtitleTranslationModule } from '../src/translation.js';
-import type { JsonModel } from '../src/types.js';
+import type { JsonModel, JsonModelRequest, JsonModelResult } from '../src/types.js';
 
-const srt = '1\n00:00:01,000 --> 00:00:02,000\nAre you coming with me?\n\n2\n00:00:03,000 --> 00:00:04,000\nYes, Peter.';
-class FakeModel implements JsonModel {
-  calls: string[] = [];
-  contextMaxAttempts: number | undefined;
-  constructor(private readonly failContext = false) {}
-  async generateJson<T>({ prompt, maxAttempts }: { model: string; prompt: string; schema: Record<string, unknown>; temperature?: number; maxAttempts?: number }): Promise<T> {
-    this.calls.push(prompt);
-    if (prompt.startsWith('Create a compact')) {
-      this.contextMaxAttempts = maxAttempts;
-      if (this.failContext) throw new Error('Gemini 429');
-      return { tone: ['thân mật'], characters: [], relationships: [], glossary: [], scenes: [], uncertainties: [] } as T;
-    }
-    const marker = prompt.includes('TARGET=') ? 'TARGET=' : 'ENGLISH=';
-    const line = prompt.split('\n').find((part) => part.startsWith(marker)) ?? `${marker}[]`;
-    const items = JSON.parse(line.slice(marker.length)) as Array<{ index: number }>;
-    return items.map((item) => ({ index: item.index, text: item.index === 0 ? 'Đi cùng không?' : 'Được, Peter.' })) as T;
-  }
+const smallSrt = '1\n00:00:01,000 --> 00:00:02,000\nAre you coming with me?\n\n2\n00:00:03,000 --> 00:00:04,000\nYes, Peter.';
+
+function ok<T>(value: T, attempts = 1, rateLimitCount = 0): JsonModelResult<T> {
+  return { value, usage: { actualAttempts: attempts, rateLimitCount } };
 }
-function moduleWith(model: JsonModel): SubtitleTranslationModule {
-  return new SubtitleTranslationModule({ model, cache: new MemoryCacheAdapter(), policy: {
+
+function targetFrom(prompt: string, marker = 'TARGET='): Array<{ index: number; text: string }> {
+  const line = prompt.split('\n').find((part) => part.startsWith(marker)) ?? `${marker}[]`;
+  return JSON.parse(line.slice(marker.length)) as Array<{ index: number; text: string }>;
+}
+
+function bible() {
+  return { tone: ['thân mật'], relationships: [], glossary: [] };
+}
+
+function moduleWith(model: JsonModel, cache = new MemoryCacheAdapter()): SubtitleTranslationModule {
+  return new SubtitleTranslationModule({ model, cache, policy: {
     contextModel: 'strong', translationModel: 'lite', repairModel: 'strong', concurrency: 3,
+    contextTimeoutMs: 15_000, maxChunks: 5,
   } });
 }
 
-test('Balanced builds context and translates without generic pronouns', async () => {
-  const model = new FakeModel();
-  const result = await moduleWith(model).translate({ sourceId: '1', sourceText: srt, media: { type: 'movie', imdbId: 'tt1' }, profile: 'balanced' });
-  assert.equal(result.effectiveProfile, 'balanced'); assert.match(result.srt, /Đi cùng không\?/); assert.ok(model.calls.some((p) => p.startsWith('Create a compact')));
+function longSrt(cues: number, repeated = 'dialogue '.repeat(18)): string {
+  return Array.from({ length: cues }, (_, index) => {
+    const cue = index + 1;
+    return `${cue}\n00:00:${String(index % 60).padStart(2, '0')},000 --> 00:00:${String(index % 60).padStart(2, '0')},900\nLine ${cue} ${repeated}`;
+  }).join('\n\n');
+}
+
+test('Balanced uses a 15 second compact context call and records actual attempts', async () => {
+  let contextTimeout = 0; let contextAttempts: number | undefined;
+  const model: JsonModel = { async generateJson<T>({ prompt, timeoutMs, maxAttempts }: JsonModelRequest) {
+    if (prompt.startsWith('Create a compact')) {
+      contextTimeout = timeoutMs ?? 0; contextAttempts = maxAttempts; return ok(bible() as T, 1);
+    }
+    return ok(targetFrom(prompt).map((item) => ({ index: item.index, text: `Bản dịch ${item.index}` })) as T, 1);
+  } };
+  const result = await moduleWith(model).translate({ sourceId: '1', sourceText: smallSrt,
+    media: { type: 'movie', imdbId: 'tt1' }, profile: 'balanced', queueWaitMs: 7 });
+  assert.equal(contextTimeout, 15_000); assert.equal(contextAttempts, 1);
+  assert.equal(result.metrics.queueWaitMs, 7); assert.equal(result.metrics.actualGeminiAttempts, 2);
+  assert.equal(result.effectiveProfile, 'balanced');
 });
 
-test('Balanced automatically falls back to Fast when context analysis fails', async () => {
-  const model = new FakeModel(true);
-  const result = await moduleWith(model).translate({ sourceId: '1', sourceText: srt, media: { type: 'movie', imdbId: 'tt1' }, profile: 'balanced' });
+test('Balanced falls back immediately to Fast when compact context fails', async () => {
+  let calls = 0;
+  const model: JsonModel = { async generateJson<T>({ prompt, maxAttempts }: JsonModelRequest) {
+    calls += 1;
+    if (prompt.startsWith('Create a compact')) {
+      assert.equal(maxAttempts, 1);
+      const error = new Error('Gemini 429') as Error & { usage: { actualAttempts: number; rateLimitCount: number } };
+      error.usage = { actualAttempts: 1, rateLimitCount: 1 }; throw error;
+    }
+    return ok(targetFrom(prompt).map((item) => ({ index: item.index, text: 'Dịch nhanh' })) as T);
+  } };
+  const result = await moduleWith(model).translate({ sourceId: '1', sourceText: smallSrt,
+    media: { type: 'movie', imdbId: 'tt1' }, profile: 'balanced' });
   assert.equal(result.effectiveProfile, 'fast'); assert.equal(result.metrics.fallbackReason, 'context-analysis-failed');
-  assert.equal(model.contextMaxAttempts, 1);
+  assert.equal(result.metrics.rateLimitCount, 1); assert.equal(calls, 2);
 });
 
-test('incomplete Gemini output preserves valid translations and falls back per missing cue', async () => {
-  let translationCalls = 0;
-  const model: JsonModel = {
-    async generateJson<T>({ prompt }: { model: string; prompt: string; schema: Record<string, unknown>; temperature?: number }): Promise<T> {
-      if (!prompt.includes('TARGET=')) return [] as T;
-      translationCalls += 1;
-      const targetLine = prompt.split('\n').find((line) => line.startsWith('TARGET=')) ?? 'TARGET=[]';
-      const target = JSON.parse(targetLine.slice('TARGET='.length)) as Array<{ index: number }>;
-      return translationCalls === 1 && target[0]
-        ? [{ index: target[0].index, text: 'Đi cùng không?' }] as T
-        : [] as T;
-    },
-  };
-
-  const result = await moduleWith(model).translate({ sourceId: '1', sourceText: srt,
+test('Fast uses Soft Reconciliation with no recovery and no repair', async () => {
+  const model: JsonModel = { async generateJson<T>({ prompt }: JsonModelRequest) {
+    const target = targetFrom(prompt);
+    return ok((target[0] ? [{ index: target[0].index, text: 'Đi cùng không?' }] : []) as T);
+  } };
+  const result = await moduleWith(model).translate({ sourceId: 'fast', sourceText: smallSrt,
     media: { type: 'movie', imdbId: 'tt1' }, profile: 'fast' });
-
-  assert.match(result.srt, /Đi cùng không\?/);
-  assert.match(result.srt, /Yes, Peter\./);
-  assert.equal(result.metrics.fallbackReason, 'partial-output-fallback');
+  assert.match(result.srt, /Đi cùng không\?/); assert.match(result.srt, /Yes, Peter\./);
+  assert.equal(result.metrics.translationCalls, 1); assert.equal(result.metrics.recoveryCalls, 0);
+  assert.equal(result.metrics.repairCalls, 0); assert.equal(result.metrics.fallbackReason, 'partial-output-fallback');
 });
 
-test('repair scoring limits a title to at most two repaired chunks', async () => {
-  const longSrt = Array.from({ length: 180 }, (_, index) => {
-    const cue = index + 1;
-    return `${cue}\n00:00:${String(index % 60).padStart(2, '0')},000 --> 00:00:${String(index % 60).padStart(2, '0')},900\n` +
-      `You are speaking with me in scene ${cue}. ${'dialogue '.repeat(14)}`;
-  }).join('\n\n');
+test('Balanced aggregates all missing cues into at most one recovery call', async () => {
+  let recoveryCalls = 0;
+  const model: JsonModel = { async generateJson<T>({ prompt }: JsonModelRequest) {
+    if (prompt.startsWith('Create a compact')) return ok(bible() as T);
+    if (prompt.startsWith('Recover all missing')) {
+      recoveryCalls += 1;
+      return ok(targetFrom(prompt).map((item) => ({ index: item.index, text: `Khôi phục ${item.index}` })) as T);
+    }
+    const target = targetFrom(prompt);
+    return ok(target.slice(0, -1).map((item) => ({ index: item.index, text: `Bản dịch ${item.index}` })) as T);
+  } };
+  const result = await moduleWith(model).translate({ sourceId: 'long', sourceText: longSrt(420),
+    media: { type: 'movie', imdbId: 'tt2' }, profile: 'balanced' });
+  assert.ok(result.metrics.chunkCount > 1 && result.metrics.chunkCount <= 5);
+  assert.equal(result.metrics.recoveryCalls, 1); assert.equal(recoveryCalls, 1);
+  assert.ok(result.metrics.modelCalls <= 7);
+});
+
+test('Balanced performs at most one whole-title repair call', async () => {
   let repairCalls = 0;
-  const model: JsonModel = {
-    async generateJson<T>({ prompt }: { model: string; prompt: string; schema: Record<string, unknown>; temperature?: number }): Promise<T> {
-      if (prompt.startsWith('Create a compact')) {
-        return { tone: ['trung tính'], characters: [], relationships: [], glossary: [], scenes: [], uncertainties: [] } as T;
-      }
-      const repair = prompt.startsWith('Audit and revise');
-      if (repair) repairCalls += 1;
-      const marker = repair ? 'ENGLISH=' : 'TARGET=';
-      const line = prompt.split('\n').find((part) => part.startsWith(marker)) ?? `${marker}[]`;
-      const items = JSON.parse(line.slice(marker.length)) as Array<{ index: number }>;
-      return items.map((item) => ({ index: item.index,
-        text: repair ? `Bản sửa ${item.index}` : 'the and you are what with this dialogue' })) as T;
-    },
-  };
-
-  const result = await moduleWith(model).translate({ sourceId: 'long', sourceText: longSrt,
-    media: { type: 'movie', imdbId: 'tt2' }, profile: 'maximum' });
-
-  assert.ok(result.metrics.chunks > 2);
-  assert.equal(result.metrics.repairedChunks, 2);
-  assert.equal(repairCalls, 2);
+  const model: JsonModel = { async generateJson<T>({ prompt }: JsonModelRequest) {
+    if (prompt.startsWith('Create a compact')) return ok(bible() as T);
+    if (prompt.startsWith('Repair suspicious')) {
+      repairCalls += 1;
+      return ok(targetFrom(prompt, 'VIETNAMESE=').map((item) => ({ index: item.index, text: `Bản sửa ${item.index}` })) as T);
+    }
+    const target = targetFrom(prompt);
+    return ok(target.map((item) => ({ index: item.index, text: item.text })) as T);
+  } };
+  const result = await moduleWith(model).translate({ sourceId: 'repair', sourceText: longSrt(320),
+    media: { type: 'movie', imdbId: 'tt3' }, profile: 'balanced' });
+  assert.equal(result.metrics.repairCalls, 1); assert.equal(repairCalls, 1);
 });
 
-test('generic tôi/bạn wording alone never triggers a repair call', async () => {
-  const pronounSrt = Array.from({ length: 40 }, (_, index) => {
-    const cue = index + 1;
-    return `${cue}\n00:00:${String(index % 60).padStart(2, '0')},000 --> 00:00:${String(index % 60).padStart(2, '0')},900\nHello there ${cue}.`;
-  }).join('\n\n');
-  let repairCalls = 0;
-  const model: JsonModel = {
-    async generateJson<T>({ prompt }: { model: string; prompt: string; schema: Record<string, unknown>; temperature?: number }): Promise<T> {
-      if (prompt.startsWith('Create a compact')) {
-        return { tone: ['trung tính'], characters: [], relationships: [], glossary: [], scenes: [], uncertainties: [] } as T;
-      }
-      if (prompt.startsWith('Audit and revise')) repairCalls += 1;
-      const marker = prompt.startsWith('Audit and revise') ? 'ENGLISH=' : 'TARGET=';
-      const line = prompt.split('\n').find((part) => part.startsWith(marker)) ?? `${marker}[]`;
-      const items = JSON.parse(line.slice(marker.length)) as Array<{ index: number }>;
-      return items.map((item) => ({ index: item.index, text: 'Tôi đã nói với bạn, tôi sẽ giúp bạn.' })) as T;
-    },
-  };
-
-  const result = await moduleWith(model).translate({ sourceId: 'pronouns', sourceText: pronounSrt,
-    media: { type: 'movie', imdbId: 'tt3' }, profile: 'maximum' });
-
-  assert.equal(result.metrics.repairedChunks, 0);
-  assert.equal(repairCalls, 0);
+test('a full Balanced title never exceeds eight logical model calls', async () => {
+  const model: JsonModel = { async generateJson<T>({ prompt }: JsonModelRequest) {
+    if (prompt.startsWith('Create a compact')) return ok(bible() as T);
+    if (prompt.startsWith('Recover all missing')) {
+      return ok(targetFrom(prompt).map((item) => ({ index: item.index, text: item.text })) as T);
+    }
+    if (prompt.startsWith('Repair suspicious')) {
+      return ok(targetFrom(prompt, 'VIETNAMESE=').map((item) => ({ index: item.index, text: `Bản sửa ${item.index}` })) as T);
+    }
+    const target = targetFrom(prompt);
+    return ok(target.slice(0, -1).map((item) => ({ index: item.index, text: item.text })) as T);
+  } };
+  const result = await moduleWith(model).translate({ sourceId: 'budget', sourceText: longSrt(900),
+    media: { type: 'movie', imdbId: 'tt4' }, profile: 'balanced' });
+  assert.equal(result.metrics.chunkCount, 5); assert.equal(result.metrics.recoveryCalls, 1);
+  assert.equal(result.metrics.repairCalls, 1); assert.ok(result.metrics.modelCalls <= 8);
 });
 
+test('a cached Balanced result satisfies a later Fast request without new model calls', async () => {
+  let calls = 0; const cache = new MemoryCacheAdapter();
+  const model: JsonModel = { async generateJson<T>({ prompt }: JsonModelRequest) {
+    calls += 1; if (prompt.startsWith('Create a compact')) return ok(bible() as T);
+    return ok(targetFrom(prompt).map((item) => ({ index: item.index, text: 'Đã dịch' })) as T);
+  } };
+  const translator = moduleWith(model, cache);
+  await translator.translate({ sourceId: 'cache', sourceText: smallSrt, media: { type: 'movie', imdbId: 'tt5' }, profile: 'balanced' });
+  const afterBalanced = calls;
+  const fast = await translator.translate({ sourceId: 'cache', sourceText: smallSrt, media: { type: 'movie', imdbId: 'tt5' }, profile: 'fast' });
+  assert.equal(calls, afterBalanced); assert.equal(fast.cacheHit, true); assert.equal(fast.effectiveProfile, 'balanced');
+});

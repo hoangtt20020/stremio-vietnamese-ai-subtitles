@@ -19,12 +19,24 @@ export function serializeSrt(cues: Cue[]): string {
   return cues.map((cue, index) => `${index + 1}\n${cue.timing}\n${cue.text.trim()}`).join('\n\n') + '\n';
 }
 export interface CueChunk { id: number; target: Cue[]; before: Cue[]; after: Cue[] }
-export function planChunks(cues: Cue[], maxChars = 7000, overlapBefore = 15, overlapAfter = 8): CueChunk[] {
+export interface ChunkPlanOptions {
+  targetChars?: number; maxChunks?: number; overlapBefore?: number; overlapAfter?: number;
+}
+export function planChunks(cues: Cue[], options: ChunkPlanOptions = {}): CueChunk[] {
+  const targetChars = options.targetChars ?? 18_000;
+  const maxChunks = Math.max(1, options.maxChunks ?? 5);
+  const overlapBefore = options.overlapBefore ?? 8;
+  const overlapAfter = options.overlapAfter ?? 4;
+  const totalCost = cues.reduce((sum, cue) => sum + cue.text.length + 40, 0);
+  const desiredChunks = Math.min(maxChunks, Math.max(1, Math.ceil(totalCost / targetChars)));
+  const targetCost = Math.max(1, Math.ceil(totalCost / desiredChunks));
   const ranges: Array<{ start: number; end: number }> = [];
   let start = 0; let size = 0;
   for (let i = 0; i < cues.length; i += 1) {
     const cost = (cues[i]?.text.length ?? 0) + 40;
-    if (i > start && size + cost > maxChars) { ranges.push({ start, end: i }); start = i; size = 0; }
+    if (i > start && ranges.length < desiredChunks - 1 && size + cost > targetCost) {
+      ranges.push({ start, end: i }); start = i; size = 0;
+    }
     size += cost;
   }
   if (start < cues.length) ranges.push({ start, end: cues.length });

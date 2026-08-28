@@ -6,7 +6,10 @@ test('selected subtitle requests default to a long one-click response window', (
   const previous = process.env.CLIENT_DEADLINE_MS;
   delete process.env.CLIENT_DEADLINE_MS;
   try {
-    assert.equal(loadConfig().clientDeadlineMs, 180_000);
+    const config = loadConfig();
+    assert.equal(config.clientDeadlineMs, 180_000);
+    assert.equal(config.prefetchDelayMs, 2_500);
+    assert.equal(config.geminiCooldownMs, 2_500);
   } finally {
     if (previous === undefined) delete process.env.CLIENT_DEADLINE_MS;
     else process.env.CLIENT_DEADLINE_MS = previous;
