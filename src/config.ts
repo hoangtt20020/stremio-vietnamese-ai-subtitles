@@ -26,7 +26,7 @@ export function loadConfig(): AppConfig {
     cacheMaxBytes: integer('CACHE_MAX_MB', 350, 25, 450) * 1024 * 1024,
     translationConcurrency: integer('TRANSLATION_CONCURRENCY', 3, 1, 4),
     maxActiveTranslations: integer('MAX_ACTIVE_TRANSLATIONS', 1, 1, 2),
-    requestIntervalMs: integer('GEMINI_REQUEST_INTERVAL_MS', 750, 0, 10000),
+    requestIntervalMs: integer('GEMINI_REQUEST_INTERVAL_MS', 4_100, 0, 10000),
     clientDeadlineMs: integer('CLIENT_DEADLINE_MS', 180_000, 30_000, 300_000),
     publicBaseUrl: (process.env.PUBLIC_BASE_URL ?? '').replace(/\/$/, ''), missing: [],
   };
@@ -35,4 +35,3 @@ export function loadConfig(): AppConfig {
   if (!config.accessKey || config.accessKey.length < 16) config.missing.push('ADDON_ACCESS_KEY (minimum 16 characters)');
   return config;
 }
-

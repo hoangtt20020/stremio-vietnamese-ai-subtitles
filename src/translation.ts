@@ -2,10 +2,10 @@ import crypto from 'node:crypto';
 import { parseSrt, planChunks, serializeSrt, stableCuePayload, type CueChunk } from './srt.js';
 import type { CacheStore, Cue, DialogueBible, JsonModel, TranslationArtifact, TranslationMetrics, TranslationProfile, TranslationRequest } from './types.js';
 
-const PIPELINE_VERSION = '2.2.0';
-const CONTEXT_PROMPT_VERSION = 'dialogue-bible-v1';
-const TRANSLATION_PROMPT_VERSION = 'contextual-translation-v2';
-const MAX_REPAIRED_CHUNKS = 2;
+const PIPELINE_VERSION = '2.3.0';
+const CONTEXT_PROMPT_VERSION = 'dialogue-bible-compact-v2';
+const TRANSLATION_PROMPT_VERSION = 'contextual-translation-v3';
+const MAX_REPAIRED_CHUNKS = 1;
 
 export interface ModelPolicy {
   contextModel: string;
@@ -45,23 +45,12 @@ const translationSchema = {
 };
 
 const dialogueBibleSchema = {
-  type: 'object', required: ['tone', 'characters', 'relationships', 'glossary', 'scenes', 'uncertainties'],
+  type: 'object', required: ['tone', 'characters'],
   properties: {
-    setting: { type: 'string' }, era: { type: 'string' }, tone: { type: 'array', items: { type: 'string' } },
-    characters: { type: 'array', items: { type: 'object', required: ['id', 'names'], properties: {
-      id: { type: 'string' }, names: { type: 'array', items: { type: 'string' } }, role: { type: 'string' }, notes: { type: 'string' },
+    tone: { type: 'string' },
+    characters: { type: 'array', maxItems: 6, items: { type: 'object', required: ['name', 'role', 'pronoun'], properties: {
+      name: { type: 'string' }, role: { type: 'string' }, pronoun: { type: 'string' },
     } } },
-    relationships: { type: 'array', items: { type: 'object', required: ['speaker', 'listener', 'validFromCue', 'confidence'], properties: {
-      speaker: { type: 'string' }, listener: { type: 'string' }, selfTerm: { type: 'string' }, listenerTerm: { type: 'string' },
-      validFromCue: { type: 'integer' }, validToCue: { type: 'integer' }, confidence: { type: 'number' },
-    } } },
-    glossary: { type: 'array', items: { type: 'object', required: ['source', 'vietnamese'], properties: {
-      source: { type: 'string' }, vietnamese: { type: 'string' }, note: { type: 'string' },
-    } } },
-    scenes: { type: 'array', items: { type: 'object', required: ['startCue', 'endCue', 'summary', 'participants'], properties: {
-      startCue: { type: 'integer' }, endCue: { type: 'integer' }, summary: { type: 'string' }, participants: { type: 'array', items: { type: 'string' } },
-    } } },
-    uncertainties: { type: 'array', items: { type: 'string' } },
   },
 };
 
@@ -70,17 +59,28 @@ function hash(value: string): string {
 }
 
 function emptyBible(): DialogueBible {
-  return { tone: [], characters: [], relationships: [], glossary: [], scenes: [], uncertainties: ['Fast profile: no global analysis'] };
+  return { tone: 'neutral', characters: [] };
 }
 
 function safeBible(value: unknown): DialogueBible {
   const candidate = value as Partial<DialogueBible> | null;
-  if (!candidate || !Array.isArray(candidate.tone) || !Array.isArray(candidate.characters) ||
-    !Array.isArray(candidate.relationships) || !Array.isArray(candidate.glossary) ||
-    !Array.isArray(candidate.scenes) || !Array.isArray(candidate.uncertainties)) {
+  if (!candidate || typeof candidate.tone !== 'string' || !Array.isArray(candidate.characters)) {
     throw new Error('Context model returned an invalid Dialogue Bible');
   }
-  return candidate as DialogueBible;
+  const characters = candidate.characters.slice(0, 6).filter((item) =>
+    item && typeof item.name === 'string' && typeof item.role === 'string' && typeof item.pronoun === 'string');
+  return { tone: candidate.tone.trim() || 'neutral', characters };
+}
+
+function sampleDialogueCues(cues: Cue[]): Cue[] {
+  const sampleSize = 24;
+  const middleStart = Math.max(0, Math.floor(cues.length / 2) - Math.floor(sampleSize / 2));
+  const selected = [
+    ...cues.slice(0, sampleSize),
+    ...cues.slice(middleStart, middleStart + sampleSize),
+    ...cues.slice(Math.max(0, cues.length - sampleSize)),
+  ];
+  return [...new Map(selected.map((cue) => [cue.index, cue])).values()];
 }
 
 export class SubtitleTranslationModule {
@@ -180,18 +180,17 @@ export class SubtitleTranslationModule {
       episode: request.media.episode, title: request.media.title, filename: request.media.filename,
     };
     const prompt = [
-      'Create a compact Dialogue Bible for translating this English subtitle into natural Vietnamese.',
-      'Infer only what the dialogue supports. Never invent gender, age, kinship, rank, romance, or speaker identity.',
-      'Relationships are directional and may change over cue ranges. confidence must be 0..1.',
-      'For uncertain speaker/addressee, record an uncertainty; do not force tôi/bạn.',
-      'Identify names and terms that must remain consistent. Scene summaries must be short.',
+      'Create a compact Dialogue Bible for consistent Vietnamese pronouns.',
+      'Return only the top 4-6 recurring named characters: name, short role, and Vietnamese speaker pronoun convention.',
+      'Infer only what sampled dialogue supports. Never invent gender, kinship, rank, romance, or identity.',
+      'Use a neutral pronoun convention when uncertain. Keep tone to a few words.',
       `MEDIA=${JSON.stringify(identity)}`,
-      `CUES=${JSON.stringify(stableCuePayload(cues))}`,
+      `SAMPLED_CUES=${JSON.stringify(stableCuePayload(sampleDialogueCues(cues)))}`,
     ].join('\n');
     metrics.modelCalls += 1;
     const bible = safeBible(await this.dependencies.model.generateJson<DialogueBible>({
       model: this.dependencies.policy.contextModel, prompt, schema: dialogueBibleSchema,
-      timeoutMs: 60_000, maxAttempts: 1,
+      timeoutMs: 10_000, maxAttempts: 1, maxOutputTokens: 2_048,
       ...(signal ? { signal } : {}),
     }));
     await this.dependencies.cache.set(key, JSON.stringify(bible));
@@ -218,20 +217,8 @@ export class SubtitleTranslationModule {
     }
 
     metrics.cacheMisses += 1;
-    const output = await this.requestTranslation(chunk, chunk.target, bible, model, metrics, signal, false);
-    let reconciled = this.reconcileOutput(chunk.target, output);
-
-    if (reconciled.missingIndexes.length) {
-      const missing = new Set(reconciled.missingIndexes);
-      const missingTarget = chunk.target.filter((cue) => missing.has(cue.index));
-      try {
-        const recovery = await this.requestTranslation(chunk, missingTarget, bible, model, metrics, signal, true);
-        const recoveryItems = Array.isArray(recovery) ? recovery : [];
-        reconciled = this.reconcileOutput(chunk.target, [...reconciled.accepted, ...recoveryItems]);
-      } catch {
-        // A structurally valid SRT with English fallback is safer than failing the full title.
-      }
-    }
+    const output = await this.requestTranslation(chunk, chunk.target, bible, model, metrics, signal);
+    const reconciled = this.reconcileOutput(chunk.target, output);
 
     if (!reconciled.missingIndexes.length) {
       await this.dependencies.cache.set(key, JSON.stringify(reconciled.accepted));
@@ -240,19 +227,11 @@ export class SubtitleTranslationModule {
   }
 
   private async requestTranslation(chunk: CueChunk, target: Cue[], bible: DialogueBible, model: string,
-    metrics: TranslationMetrics, signal: AbortSignal | undefined, recovery: boolean): Promise<unknown> {
-    const compactBible = {
-      setting: bible.setting, era: bible.era, tone: bible.tone, characters: bible.characters,
-      relationships: bible.relationships, glossary: bible.glossary,
-      scenes: bible.scenes.filter((scene) => scene.endCue >= (target[0]?.index ?? 0) &&
-        scene.startCue <= (target.at(-1)?.index ?? 0)),
-      uncertainties: bible.uncertainties,
-    };
+    metrics: TranslationMetrics, signal?: AbortSignal): Promise<unknown> {
+    const compactBible = { tone: bible.tone, characters: bible.characters };
     const prompt = [
-      recovery
-        ? 'Recover only the missing TARGET English subtitle cues as natural Vietnamese.'
-        : 'Translate TARGET English subtitle cues into natural spoken Vietnamese. Output TARGET cues only.',
-      'Use DIALOGUE_BIBLE and surrounding cues as context. Address terms are directional and time-scoped.',
+      'Translate TARGET English subtitle cues into natural spoken Vietnamese. Output TARGET cues only.',
+      'Apply the same DIALOGUE_BIBLE pronoun conventions consistently across every chunk.',
       'Never mechanically map I=tôi or you=bạn. If speaker/addressee is uncertain, omit pronouns, use a known name/title, or use a natural neutral construction.',
       'Do not invent relationships or facts. Preserve meaning, emotion, names, HTML/italic tags and practical line breaks.',
       'Return exactly one non-empty item for every TARGET index; never return commentary.',
@@ -266,9 +245,10 @@ export class SubtitleTranslationModule {
     return this.dependencies.model.generateJson<ModelOutputItem[]>({
       model, prompt,
       schema: { ...translationSchema, minItems: target.length, maxItems: target.length },
-      temperature: recovery ? 0.1 : 0.2,
-      timeoutMs: recovery ? 45_000 : 90_000,
-      ...(recovery || model !== this.dependencies.policy.translationModel ? { maxAttempts: 1 } : {}),
+      temperature: 0.2,
+      timeoutMs: 45_000,
+      maxOutputTokens: Math.min(16_384, Math.max(4_096, target.length * 96)),
+      ...(model !== this.dependencies.policy.translationModel ? { maxAttempts: 1 } : {}),
       ...(signal ? { signal } : {}),
     });
   }
@@ -306,8 +286,8 @@ export class SubtitleTranslationModule {
 
   private selectRepairCandidates(chunks: CueChunk[], translated: ChunkTranslation[],
     profile: TranslationProfile): Set<number> {
-    if (profile === 'fast') return new Set();
-    const threshold = profile === 'maximum' ? 1 : 3;
+    if (profile !== 'maximum') return new Set();
+    const threshold = 3;
     const candidates = translated.map((chunk, index) => ({
       index,
       assessment: this.assessRepair(chunks[index]?.target ?? [], chunk),
@@ -332,7 +312,8 @@ export class SubtitleTranslationModule {
     const output = await this.dependencies.model.generateJson<ModelOutputItem[]>({
       model: this.dependencies.policy.repairModel, prompt,
       schema: { ...translationSchema, minItems: translated.cues.length, maxItems: translated.cues.length },
-      timeoutMs: 60_000, maxAttempts: 1,
+      timeoutMs: 45_000, maxAttempts: 1,
+      maxOutputTokens: Math.min(16_384, Math.max(4_096, translated.cues.length * 96)),
       ...(signal ? { signal } : {}),
     });
     const reconciled = this.reconcileOutput(chunk.target, output, translated.cues);
@@ -408,4 +389,3 @@ export class JobGate {
     return { active: this.active, queued: this.waiters.length, maximum: this.maximum };
   }
 }
-
