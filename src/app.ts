@@ -7,12 +7,25 @@ import { JobGate, SubtitleTranslationModule } from './translation.js';
 import type { OpenSubtitlesAdapter } from './opensubtitles.js';
 import { DirectSubtitleAdapter } from './direct-subtitles.js';
 
-export const manifest = {
-  id: 'community.vietnamese-ai-subtitles', version: '2.2.1', name: 'Vietnamese AI Subtitles v2',
+const manifestBase = {
+  version: '2.2.2',
   description: 'Phụ đề tiếng Việt theo ngữ cảnh: Cân bằng, Nhanh hoặc Tối đa',
   resources: [{ name: 'subtitles', types: ['movie', 'series'], idPrefixes: ['tt'] }],
   types: ['movie', 'series'], catalogs: [], behaviorHints: { configurable: false },
 };
+
+const profileNames: Record<TranslationProfile, string> = {
+  balanced: 'Vietnamese AI · Cân bằng',
+  fast: 'Vietnamese AI · Nhanh',
+  maximum: 'Vietnamese AI · Tối đa',
+};
+
+export function profileManifest(profile: TranslationProfile) {
+  return { ...manifestBase, id: `community.vietnamese-ai-subtitles.${profile}`, name: profileNames[profile] };
+}
+
+// Keep the original installation URL as the recommended Balanced profile.
+export const manifest = profileManifest('balanced');
 
 export function subtitleChoices(): Array<{ profile: TranslationProfile; label: string }> {
   return [
@@ -134,22 +147,26 @@ export function createApp(deps: {
         missing: deps.config.missing, profiles: ['balanced', 'fast', 'maximum'], models: {
           context: deps.config.contextModel, translation: deps.config.translationModel, repair: deps.config.repairModel },
         clientDeadlineMs: deps.config.clientDeadlineMs, cache: await deps.cache.stats(), jobs: deps.gate.status(), activity });
-      if (url.pathname === '/') return json(res, 200, { name: manifest.name, status: 'online', version: manifest.version });
+      if (url.pathname === '/') return json(res, 200, { name: manifest.name, status: 'online', version: manifest.version,
+        profiles: { balanced: `${basePath}/manifest.json`, fast: `${basePath}/fast/manifest.json`, maximum: `${basePath}/maximum/manifest.json` } });
       if (!url.pathname.startsWith(`${basePath}/`)) return json(res, 404, { error: 'Not found' });
       if (deps.config.missing.length) return json(res, 503, { error: 'Server configuration is incomplete', missing: deps.config.missing });
       if (url.pathname === `${basePath}/manifest.json`) return json(res, 200, manifest);
+      const profileManifestMatch = url.pathname.match(new RegExp(`^${basePath}/(fast|maximum)/manifest\\.json$`));
+      if (profileManifestMatch?.[1]) return json(res, 200, profileManifest(profileManifestMatch[1] as TranslationProfile));
 
-      let match = url.pathname.match(new RegExp(`^${basePath}/subtitles/(movie|series)/([^/]+?)(?:/([^/]+))?\\.json$`));
-      if (match?.[1] && match[2]) {
-        const media = parseVideo(match[1], match[2], match[3]);
+      let match = url.pathname.match(new RegExp(`^${basePath}/(?:(fast|maximum)/)?subtitles/(movie|series)/([^/]+?)(?:/([^/]+))?\\.json$`));
+      if (match?.[2] && match[3]) {
+        const selectedProfile = (match[1] ?? 'balanced') as TranslationProfile;
+        const media = parseVideo(match[2], match[3], match[4]);
         const sources = await resolveSources(media);
         const origin = deps.config.publicBaseUrl || `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers['x-forwarded-host'] || req.headers.host}`;
         const subtitles = sources.flatMap((source) => {
           const title = source.title; const query = new URLSearchParams({ type: media.type, imdbId: media.imdbId, title });
           if (media.season) query.set('season', String(media.season)); if (media.episode) query.set('episode', String(media.episode));
-          return subtitleChoices().map((choice) => ({ id: `vi-ai-v2-${choice.profile}-${source.id}`, lang: 'vie',
-            label: choice.label, name: choice.label,
-            url: `${origin}${basePath}/subtitle/${source.id}/${choice.profile}.srt?${query}&v=9` }));
+          const choice = subtitleChoices().find((item) => item.profile === selectedProfile)!;
+          return [{ id: `vi-ai-v2-${choice.profile}-${source.id}`, lang: 'vie', label: choice.label, name: choice.label,
+            url: `${origin}${basePath}/subtitle/${source.id}/${choice.profile}.srt?${query}&v=10` }];
         });
         return json(res, 200, { subtitles });
       }
@@ -190,4 +207,3 @@ export function createApp(deps: {
     }
   });
 }
-
