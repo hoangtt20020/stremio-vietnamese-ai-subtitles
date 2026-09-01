@@ -61,6 +61,7 @@ export class GeminiModelAdapter implements JsonModel {
   async generateJson<T>(request: {
     model: string; prompt: string; schema: Record<string, unknown>; temperature?: number;
     timeoutMs?: number; signal?: AbortSignal; maxAttempts?: number; retry429BaseMs?: number;
+    maxOutputTokens?: number;
   }): Promise<T> {
     let lastError: Error | undefined;
     const maxAttempts = request.maxAttempts ?? 4;
@@ -71,7 +72,7 @@ export class GeminiModelAdapter implements JsonModel {
         lastError = error as Error;
         const retryable = /Gemini (429|500|502|503|504)|invalid JSON|incomplete response/.test(lastError.message);
         if (!retryable || attempt === maxAttempts - 1) throw lastError;
-        const delay = /Gemini 429/.test(lastError.message) ? (request.retry429BaseMs ?? 15_000) * (attempt + 1) : 3_000 * (attempt + 1);
+        const delay = /Gemini 429/.test(lastError.message) ? (request.retry429BaseMs ?? 2_500) : 3_000 * (attempt + 1);
         await new Promise((resolve) => setTimeout(resolve, delay));
       }
     }
@@ -80,6 +81,7 @@ export class GeminiModelAdapter implements JsonModel {
   private async call<T>(request: {
     model: string; prompt: string; schema: Record<string, unknown>; temperature?: number;
     timeoutMs?: number; signal?: AbortSignal; maxAttempts?: number; retry429BaseMs?: number;
+    maxOutputTokens?: number;
   }): Promise<T> {
     const prompt = request.prompt.trim();
     if (!prompt) throw new Error('Gemini invalid request: prompt is empty');
@@ -91,6 +93,7 @@ export class GeminiModelAdapter implements JsonModel {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(request.model)}:generateContent?key=${encodeURIComponent(this.apiKey)}`;
     const generationConfig = removeUndefined({
       temperature: request.temperature,
+      maxOutputTokens: request.maxOutputTokens,
       responseMimeType: 'application/json',
       // The addon schemas use the OpenAPI-compatible subset supported by all configured
       // generateContent models. responseSchema is more broadly compatible here than

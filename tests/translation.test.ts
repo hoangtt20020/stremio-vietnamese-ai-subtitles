@@ -14,7 +14,7 @@ class FakeModel implements JsonModel {
     if (prompt.startsWith('Create a compact')) {
       this.contextMaxAttempts = maxAttempts;
       if (this.failContext) throw new Error('Gemini 429');
-      return { tone: ['thân mật'], characters: [], relationships: [], glossary: [], scenes: [], uncertainties: [] } as T;
+      return { tone: 'thân mật', characters: [] } as T;
     }
     const marker = prompt.includes('TARGET=') ? 'TARGET=' : 'ENGLISH=';
     const line = prompt.split('\n').find((part) => part.startsWith(marker)) ?? `${marker}[]`;
@@ -63,7 +63,7 @@ test('incomplete Gemini output preserves valid translations and falls back per m
   assert.equal(result.metrics.fallbackReason, 'partial-output-fallback');
 });
 
-test('repair scoring limits a title to at most two repaired chunks', async () => {
+test('Maximum profile limits a title to at most one repaired chunk', async () => {
   const longSrt = Array.from({ length: 180 }, (_, index) => {
     const cue = index + 1;
     return `${cue}\n00:00:${String(index % 60).padStart(2, '0')},000 --> 00:00:${String(index % 60).padStart(2, '0')},900\n` +
@@ -73,7 +73,7 @@ test('repair scoring limits a title to at most two repaired chunks', async () =>
   const model: JsonModel = {
     async generateJson<T>({ prompt }: { model: string; prompt: string; schema: Record<string, unknown>; temperature?: number }): Promise<T> {
       if (prompt.startsWith('Create a compact')) {
-        return { tone: ['trung tính'], characters: [], relationships: [], glossary: [], scenes: [], uncertainties: [] } as T;
+        return { tone: 'trung tính', characters: [] } as T;
       }
       const repair = prompt.startsWith('Audit and revise');
       if (repair) repairCalls += 1;
@@ -89,8 +89,8 @@ test('repair scoring limits a title to at most two repaired chunks', async () =>
     media: { type: 'movie', imdbId: 'tt2' }, profile: 'maximum' });
 
   assert.ok(result.metrics.chunks > 2);
-  assert.equal(result.metrics.repairedChunks, 2);
-  assert.equal(repairCalls, 2);
+  assert.equal(result.metrics.repairedChunks, 1);
+  assert.equal(repairCalls, 1);
 });
 
 test('generic tôi/bạn wording alone never triggers a repair call', async () => {
@@ -102,7 +102,7 @@ test('generic tôi/bạn wording alone never triggers a repair call', async () =
   const model: JsonModel = {
     async generateJson<T>({ prompt }: { model: string; prompt: string; schema: Record<string, unknown>; temperature?: number }): Promise<T> {
       if (prompt.startsWith('Create a compact')) {
-        return { tone: ['trung tính'], characters: [], relationships: [], glossary: [], scenes: [], uncertainties: [] } as T;
+        return { tone: 'trung tính', characters: [] } as T;
       }
       if (prompt.startsWith('Audit and revise')) repairCalls += 1;
       const marker = prompt.startsWith('Audit and revise') ? 'ENGLISH=' : 'TARGET=';
@@ -119,3 +119,31 @@ test('generic tôi/bạn wording alone never triggers a repair call', async () =
   assert.equal(repairCalls, 0);
 });
 
+test('Dialogue Bible uses only sampled cues and translation uses 120-cue chunks', async () => {
+  const manyCues = Array.from({ length: 700 }, (_, index) => {
+    const cue = index + 1;
+    return `${cue}\n00:00:${String(index % 60).padStart(2, '0')},000 --> 00:00:${String(index % 60).padStart(2, '0')},900\nLine ${cue}.`;
+  }).join('\n\n');
+  let contextPrompt = '';
+  const targetSizes: number[] = [];
+  const model: JsonModel = {
+    async generateJson<T>({ prompt }: { model: string; prompt: string; schema: Record<string, unknown> }): Promise<T> {
+      if (prompt.startsWith('Create a compact')) {
+        contextPrompt = prompt;
+        return { tone: 'trung tính', characters: [] } as T;
+      }
+      const line = prompt.split('\n').find((part) => part.startsWith('TARGET=')) ?? 'TARGET=[]';
+      const items = JSON.parse(line.slice('TARGET='.length)) as Array<{ index: number }>;
+      targetSizes.push(items.length);
+      return items.map((item) => ({ index: item.index, text: `Dòng ${item.index}` })) as T;
+    },
+  };
+
+  const result = await moduleWith(model).translate({ sourceId: 'sampled', sourceText: manyCues,
+    media: { type: 'series', imdbId: 'tt4', season: 1, episode: 1 }, profile: 'balanced' });
+  const sampleLine = contextPrompt.split('\n').find((line) => line.startsWith('SAMPLED_CUES=')) ?? 'SAMPLED_CUES=[]';
+  const sampled = JSON.parse(sampleLine.slice('SAMPLED_CUES='.length)) as unknown[];
+  assert.ok(sampled.length <= 72);
+  assert.equal(result.metrics.chunks, 6);
+  assert.ok(targetSizes.every((size) => size <= 120));
+});

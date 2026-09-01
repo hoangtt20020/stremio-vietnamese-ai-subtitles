@@ -14,7 +14,7 @@ test('Gemini request uses a clean legacy-compatible responseSchema payload', asy
   const result = await adapter.generateJson<{ ok: boolean }>({
     model: 'gemini-test', prompt: '  answer as JSON  ',
     schema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
-    maxAttempts: 1,
+    maxAttempts: 1, maxOutputTokens: 8_192,
   });
 
   assert.deepEqual(result, { ok: true });
@@ -22,6 +22,7 @@ test('Gemini request uses a clean legacy-compatible responseSchema payload', asy
     contents: [{ parts: [{ text: 'answer as JSON' }] }],
     generationConfig: {
       responseMimeType: 'application/json',
+      maxOutputTokens: 8_192,
       responseSchema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
     },
   });

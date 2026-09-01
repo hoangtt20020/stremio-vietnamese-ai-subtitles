@@ -14,3 +14,17 @@ test('chunk planner adds context without duplicating target cues', () => {
   assert.ok(chunks.length > 1); assert.deepEqual(chunks.flatMap((c) => c.target.map((x) => x.index)), cues.map((x) => x.index));
   assert.ok((chunks[1]?.before.length ?? 0) > 0);
 });
+
+test('chunk planner caps normal titles at 120 cues per chunk', () => {
+  const cues = Array.from({ length: 700 }, (_, index) => ({ index, timing: '00:00:00,000 --> 00:00:01,000', text: `line ${index}` }));
+  const chunks = planChunks(cues);
+  assert.equal(chunks.length, 6);
+  assert.ok(chunks.every((chunk) => chunk.target.length <= 120));
+});
+
+test('chunk planner adaptively caps long films at 140 cues per chunk', () => {
+  const cues = Array.from({ length: 2100 }, (_, index) => ({ index, timing: '00:00:00,000 --> 00:00:01,000', text: `line ${index}` }));
+  const chunks = planChunks(cues);
+  assert.equal(chunks.length, 15);
+  assert.ok(chunks.every((chunk) => chunk.target.length <= 140));
+});

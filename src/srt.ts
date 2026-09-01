@@ -19,12 +19,15 @@ export function serializeSrt(cues: Cue[]): string {
   return cues.map((cue, index) => `${index + 1}\n${cue.timing}\n${cue.text.trim()}`).join('\n\n') + '\n';
 }
 export interface CueChunk { id: number; target: Cue[]; before: Cue[]; after: Cue[] }
-export function planChunks(cues: Cue[], maxChars = 7000, overlapBefore = 15, overlapAfter = 8): CueChunk[] {
+export function planChunks(cues: Cue[], maxChars = 18_000, overlapBefore = 15, overlapAfter = 8,
+  maxCues = cues.length >= 1_200 ? 140 : 120): CueChunk[] {
   const ranges: Array<{ start: number; end: number }> = [];
   let start = 0; let size = 0;
   for (let i = 0; i < cues.length; i += 1) {
     const cost = (cues[i]?.text.length ?? 0) + 40;
-    if (i > start && size + cost > maxChars) { ranges.push({ start, end: i }); start = i; size = 0; }
+    if (i > start && (size + cost > maxChars || i - start >= maxCues)) {
+      ranges.push({ start, end: i }); start = i; size = 0;
+    }
     size += cost;
   }
   if (start < cues.length) ranges.push({ start, end: cues.length });
