@@ -42,6 +42,9 @@ test('manifest and listing keep Balanced first without starting a translation jo
   t.after(() => server.close());
   const address = server.address(); if (!address || typeof address === 'string') throw new Error('missing test address');
   const base = `http://127.0.0.1:${address.port}/1234567890abcdef`;
+  const rootResponse = await fetch(`http://127.0.0.1:${address.port}/`);
+  const rootText = await rootResponse.text();
+  assert.doesNotMatch(rootText, /1234567890abcdef|manifest\.json/);
   const manifestResponse = await fetch(`${base}/manifest.json`);
   assert.equal(manifestResponse.status, 200); assert.equal(manifestResponse.headers.get('access-control-allow-origin'), '*');
   const balancedManifest = await manifestResponse.json() as { version: string; name: string; id: string };
