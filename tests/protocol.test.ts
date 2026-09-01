@@ -44,19 +44,27 @@ test('manifest and listing keep Balanced first without starting a translation jo
   const base = `http://127.0.0.1:${address.port}/1234567890abcdef`;
   const manifestResponse = await fetch(`${base}/manifest.json`);
   assert.equal(manifestResponse.status, 200); assert.equal(manifestResponse.headers.get('access-control-allow-origin'), '*');
-  assert.equal((await manifestResponse.json() as { version: string }).version, '2.2.1');
+  const balancedManifest = await manifestResponse.json() as { version: string; name: string; id: string };
+  assert.equal(balancedManifest.version, '2.2.2');
+  assert.equal(balancedManifest.name, 'Vietnamese AI · Cân bằng');
+  const fastManifestResponse = await fetch(`${base}/fast/manifest.json`);
+  const fastManifest = await fastManifestResponse.json() as { name: string; id: string };
+  assert.equal(fastManifest.name, 'Vietnamese AI · Nhanh');
+  assert.notEqual(fastManifest.id, balancedManifest.id);
   const [catalogResponse, duplicateCatalogResponse] = await Promise.all([
     fetch(`${base}/subtitles/movie/tt10872600.json`),
     fetch(`${base}/subtitles/movie/tt10872600.json`),
   ]);
   const payload = await catalogResponse.json() as { subtitles: Array<{ lang: string; label: string; name: string; url: string }> };
   await duplicateCatalogResponse.json();
-  assert.equal(payload.subtitles.length, 3); assert.match(payload.subtitles[0]?.name ?? '', /Khuyến nghị/);
-  assert.deepEqual(payload.subtitles.map((item) => item.label), [
-    '🇻🇳 AI Cân bằng · Khuyến nghị', '🇻🇳 AI Nhanh', '🇻🇳 AI Tối đa',
-  ]);
+  assert.equal(payload.subtitles.length, 1); assert.match(payload.subtitles[0]?.name ?? '', /Khuyến nghị/);
+  assert.deepEqual(payload.subtitles.map((item) => item.label), ['🇻🇳 AI Cân bằng · Khuyến nghị']);
   assert.ok(payload.subtitles.every((item) => item.lang === 'vie'));
-  assert.match(payload.subtitles[0]?.url ?? '', /balanced\.srt/); assert.match(payload.subtitles[2]?.url ?? '', /maximum\.srt/);
+  assert.match(payload.subtitles[0]?.url ?? '', /balanced\.srt/);
+  const fastListing = await fetch(`${base}/fast/subtitles/movie/tt10872600.json`);
+  const fastPayload = await fastListing.json() as { subtitles: Array<{ label: string; url: string }> };
+  assert.deepEqual(fastPayload.subtitles.map((item) => item.label), ['🇻🇳 AI Nhanh']);
+  assert.match(fastPayload.subtitles[0]?.url ?? '', /fast\.srt/);
   const cors = await fetch(`${base}/manifest.json`, { method: 'OPTIONS' }); assert.equal(cors.status, 204);
 
   await new Promise((resolve) => setImmediate(resolve));
@@ -140,8 +148,7 @@ test('an explicit English stream subtitle is cached and preferred over OpenSubti
   const extra = `videoId=tt123:1:2&englishSubtitleUrl=${encodeURIComponent('https://cdn.example/episode.vtt')}&filename=episode.mkv`;
   const listing = await fetch(`${base}/subtitles/series/tt123/${encodeURIComponent(extra)}.json`);
   const payload = await listing.json() as { subtitles: Array<{ url: string }> };
-  assert.equal(payload.subtitles.length, 3); assert.match(payload.subtitles[0]?.url ?? '', /subtitle\/direct-/);
+  assert.equal(payload.subtitles.length, 1); assert.match(payload.subtitles[0]?.url ?? '', /subtitle\/direct-/);
   const response = await fetch(payload.subtitles[0]?.url ?? ''); assert.match(await response.text(), /Tiếng Việt trực tiếp/);
   assert.equal(searches, 0); assert.equal(openSubtitleDownloads, 0); assert.equal(directDownloads, 1);
 });
-

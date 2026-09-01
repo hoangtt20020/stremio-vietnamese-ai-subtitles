@@ -1,5 +1,43 @@
 import type { JsonModel } from './types.js';
 
+interface GeminiErrorPayload {
+  error?: {
+    code?: number;
+    message?: string;
+    status?: string;
+    details?: Array<{
+      fieldViolations?: Array<{ field?: string; description?: string }>;
+      reason?: string;
+      domain?: string;
+      metadata?: Record<string, string>;
+    }>;
+  };
+}
+
+function removeUndefined(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(removeUndefined);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value)
+      .filter(([, child]) => child !== undefined)
+      .map(([key, child]) => [key, removeUndefined(child)]));
+  }
+  return value;
+}
+
+function describeGeminiError(status: number, body: string): string {
+  const fallback = body.trim() || `HTTP ${status}`;
+  try {
+    const payload = JSON.parse(body) as GeminiErrorPayload;
+    const error = payload.error;
+    const violations = error?.details?.flatMap((detail) => detail.fieldViolations ?? []) ?? [];
+    const fields = violations.map((violation) =>
+      [violation.field, violation.description].filter(Boolean).join(': ')).filter(Boolean);
+    return [error?.status, error?.message, ...fields].filter(Boolean).join(' | ') || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 class RateGate {
   private nextAt = 0;
   private tail: Promise<void> = Promise.resolve();
@@ -43,15 +81,38 @@ export class GeminiModelAdapter implements JsonModel {
     model: string; prompt: string; schema: Record<string, unknown>; temperature?: number;
     timeoutMs?: number; signal?: AbortSignal; maxAttempts?: number; retry429BaseMs?: number;
   }): Promise<T> {
+    const prompt = request.prompt.trim();
+    if (!prompt) throw new Error('Gemini invalid request: prompt is empty');
+    if (!request.schema || typeof request.schema !== 'object' || Array.isArray(request.schema)) {
+      throw new Error('Gemini invalid request: response schema must be an object');
+    }
     const timeout = AbortSignal.timeout(request.timeoutMs ?? 90_000);
     const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout;
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(request.model)}:generateContent?key=${encodeURIComponent(this.apiKey)}`;
+    const generationConfig = removeUndefined({
+      temperature: request.temperature,
+      responseMimeType: 'application/json',
+      // The addon schemas use the OpenAPI-compatible subset supported by all configured
+      // generateContent models. responseSchema is more broadly compatible here than
+      // responseJsonSchema, which some model/API combinations reject with HTTP 400.
+      responseSchema: request.schema,
+    });
+    const requestPayload = removeUndefined({
+      contents: [{ parts: [{ text: prompt }] }],
+      generationConfig,
+    });
     const response = await this.fetchImpl(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
-      body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: request.prompt }] }], generationConfig: {
-        ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
-        responseMimeType: 'application/json', responseJsonSchema: request.schema,
-      } }) });
-    if (!response.ok) { await response.text(); throw new Error(`Gemini ${response.status}`); }
+      body: JSON.stringify(requestPayload) });
+    if (!response.ok) {
+      const responseBody = await response.text();
+      const details = describeGeminiError(response.status, responseBody);
+      console.error('Gemini API request rejected', {
+        model: request.model,
+        status: response.status,
+        details: details.slice(0, 2_000),
+      });
+      throw new Error(`Gemini ${response.status}: ${details}`);
+    }
     const payload = await response.json() as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
     const raw = payload.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
     if (!raw) throw new Error('Gemini incomplete response');

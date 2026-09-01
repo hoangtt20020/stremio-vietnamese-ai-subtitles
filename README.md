@@ -8,7 +8,13 @@ Stremio subtitle addon translating English subtitles into contextual Vietnamese.
 
 The addon preserves the existing addon ID and access-key manifest route. Listing subtitles starts one deduplicated, queue-limited Balanced translation in the background. Fast and Maximum remain explicit choices and are never eagerly generated.
 
-Each subtitle response keeps the valid Vietnamese language code `vie` and supplies an explicit `label` for Cân bằng, Nhanh and Tối đa. Current Stremio clients render that label so tracks remain distinguishable without breaking Android language handling; older clients that predate subtitle-label support may still show only the language and addon name.
+Each subtitle response keeps the valid Vietnamese language code `vie`. Android TV ignores per-track `label` and `name` fields and displays the addon manifest name instead, so each profile is exposed as a separate manifest while sharing the same backend and cache:
+
+- `<ADDON_BASE>/<ACCESS_KEY>/manifest.json` — Vietnamese AI · Cân bằng
+- `<ADDON_BASE>/<ACCESS_KEY>/fast/manifest.json` — Vietnamese AI · Nhanh
+- `<ADDON_BASE>/<ACCESS_KEY>/maximum/manifest.json` — Vietnamese AI · Tối đa
+
+The original manifest URL remains the recommended Balanced profile. Install the Fast manifest as a second addon when both choices are wanted on Android TV.
 
 ## Railway defaults
 
@@ -48,4 +54,3 @@ pnpm start
 ## Privacy
 
 The Gemini API receives subtitle dialogue and limited media identity needed for context. The addon never logs prompts, subtitle bodies, credentials or provider URLs. Free Tier Gemini usage may be used by Google to improve its products; consult Google's current Gemini API terms before use.
-
