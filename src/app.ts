@@ -147,8 +147,7 @@ export function createApp(deps: {
         missing: deps.config.missing, profiles: ['balanced', 'fast', 'maximum'], models: {
           context: deps.config.contextModel, translation: deps.config.translationModel, repair: deps.config.repairModel },
         clientDeadlineMs: deps.config.clientDeadlineMs, cache: await deps.cache.stats(), jobs: deps.gate.status(), activity });
-      if (url.pathname === '/') return json(res, 200, { name: manifest.name, status: 'online', version: manifest.version,
-        profiles: { balanced: `${basePath}/manifest.json`, fast: `${basePath}/fast/manifest.json`, maximum: `${basePath}/maximum/manifest.json` } });
+      if (url.pathname === '/') return json(res, 200, { name: manifest.name, status: 'online', version: manifest.version });
       if (!url.pathname.startsWith(`${basePath}/`)) return json(res, 404, { error: 'Not found' });
       if (deps.config.missing.length) return json(res, 503, { error: 'Server configuration is incomplete', missing: deps.config.missing });
       if (url.pathname === `${basePath}/manifest.json`) return json(res, 200, manifest);
