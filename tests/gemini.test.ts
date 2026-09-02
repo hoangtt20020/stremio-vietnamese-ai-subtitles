@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { GeminiModelAdapter } from '../src/gemini.js';
 
+const limits = {
+  windowMs: 60_000, maxCalls: 12, burstThreshold: 10,
+  burstIntervalMs: 0, safeIntervalMs: 0, minimum429PauseMs: 10_000,
+};
+
 test('Gemini request uses a clean legacy-compatible responseSchema payload', async () => {
   let sentBody: Record<string, unknown> | undefined;
   const fetchImpl: typeof fetch = async (_input, init) => {
@@ -10,7 +15,7 @@ test('Gemini request uses a clean legacy-compatible responseSchema payload', asy
       status: 200, headers: { 'Content-Type': 'application/json' },
     });
   };
-  const adapter = new GeminiModelAdapter('secret', 0, fetchImpl);
+  const adapter = new GeminiModelAdapter('secret', limits, fetchImpl);
   const result = await adapter.generateJson<{ ok: boolean }>({
     model: 'gemini-test', prompt: '  answer as JSON  ',
     schema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
@@ -43,7 +48,7 @@ test('Gemini 400 exposes Google field violations without logging request secrets
         }] }],
       },
     }), { status: 400, headers: { 'Content-Type': 'application/json' } });
-    const adapter = new GeminiModelAdapter('do-not-log-this-key', 0, fetchImpl);
+    const adapter = new GeminiModelAdapter('do-not-log-this-key', limits, fetchImpl);
     await assert.rejects(adapter.generateJson({
       model: 'gemini-test', prompt: 'private subtitle text', schema: { type: 'array' }, maxAttempts: 1,
     }), /Gemini 400: INVALID_ARGUMENT.*generation_config\.response_schema\.items/s);
@@ -59,7 +64,7 @@ test('Gemini 400 exposes Google field violations without logging request secrets
 test('Gemini rejects an empty prompt before sending a request', async () => {
   let calls = 0;
   const fetchImpl: typeof fetch = async () => { calls += 1; return new Response('{}'); };
-  const adapter = new GeminiModelAdapter('secret', 0, fetchImpl);
+  const adapter = new GeminiModelAdapter('secret', limits, fetchImpl);
   await assert.rejects(adapter.generateJson({
     model: 'gemini-test', prompt: '   ', schema: { type: 'object' }, maxAttempts: 1,
   }), /prompt is empty/);

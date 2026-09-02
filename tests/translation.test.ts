@@ -171,3 +171,27 @@ test('Dialogue Bible uses only sampled cues and translation uses 120-cue chunks'
   assert.equal(result.metrics.chunks, 6);
   assert.ok(targetSizes.every((size) => size <= 120));
 });
+
+test('titles above twelve chunks put every Gemini call into adaptive safe mode', async () => {
+  const longSrt = Array.from({ length: 1_820 }, (_, index) => {
+    const cue = index + 1;
+    return `${cue}\n00:00:${String(index % 60).padStart(2, '0')},000 --> 00:00:${String(index % 60).padStart(2, '0')},900\nLine ${cue}.`;
+  }).join('\n\n');
+  const modes: Array<string | undefined> = [];
+  const model: JsonModel = {
+    async generateJson<T>({ prompt, rateLimitMode }: { model: string; prompt: string; schema: Record<string, unknown>;
+      rateLimitMode?: 'burst' | 'safe' }): Promise<T> {
+      modes.push(rateLimitMode);
+      if (prompt.startsWith('Create a compact')) return { tone: 'trung tính', characters: [] } as T;
+      const line = prompt.split('\n').find((part) => part.startsWith('TARGET=')) ?? 'TARGET=[]';
+      const items = JSON.parse(line.slice('TARGET='.length)) as Array<{ index: number }>;
+      return items.map((item) => ({ index: item.index, text: `Dòng ${item.index}` })) as T;
+    },
+  };
+
+  const result = await moduleWith(model).translate({ sourceId: 'long-safe', sourceText: longSrt,
+    media: { type: 'movie', imdbId: 'tt-long-safe' }, profile: 'balanced' });
+  assert.ok(result.metrics.chunks > 12);
+  assert.ok(modes.length > 1);
+  assert.ok(modes.every((mode) => mode === 'safe'));
+});
