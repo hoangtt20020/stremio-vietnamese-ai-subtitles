@@ -25,3 +25,11 @@ test('OpenSubtitles credentials are optional and loaded when configured', () => 
   }
 });
 
+test('Gemini queue defaults keep one active translation and three workers', () => {
+  const config = loadConfig();
+  assert.equal(config.translationConcurrency, 3);
+  assert.equal(config.maxActiveTranslations, 1);
+  assert.equal(config.geminiWindowMaxCalls, 12);
+  assert.equal(config.geminiBurstIntervalMs, 1_750);
+  assert.equal(config.geminiSafeIntervalMs, 4_100);
+});

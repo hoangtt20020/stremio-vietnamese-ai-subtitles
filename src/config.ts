@@ -9,7 +9,9 @@ export interface AppConfig {
   opensubtitlesKey: string; opensubtitlesUsername: string; opensubtitlesPassword: string;
   opensubtitlesUserAgent: string; accessKey: string; cacheDir: string; cacheTtlDays: number;
   cacheMaxBytes: number; translationConcurrency: number; maxActiveTranslations: number;
-  requestIntervalMs: number; clientDeadlineMs: number; publicBaseUrl: string; missing: string[];
+  geminiWindowMs: number; geminiWindowMaxCalls: number; geminiBurstThreshold: number;
+  geminiBurstIntervalMs: number; geminiSafeIntervalMs: number; gemini429PauseMs: number;
+  clientDeadlineMs: number; publicBaseUrl: string; missing: string[];
 }
 export function loadConfig(): AppConfig {
   const config: AppConfig = {
@@ -24,9 +26,14 @@ export function loadConfig(): AppConfig {
     accessKey: process.env.ADDON_ACCESS_KEY ?? '', cacheDir: path.resolve(process.env.CACHE_DIR ?? './cache'),
     cacheTtlDays: integer('CACHE_TTL_DAYS', 90, 1, 3650),
     cacheMaxBytes: integer('CACHE_MAX_MB', 350, 25, 450) * 1024 * 1024,
-    translationConcurrency: integer('TRANSLATION_CONCURRENCY', 3, 1, 4),
-    maxActiveTranslations: integer('MAX_ACTIVE_TRANSLATIONS', 1, 1, 2),
-    requestIntervalMs: integer('GEMINI_REQUEST_INTERVAL_MS', 4_100, 0, 10000),
+    translationConcurrency: integer('TRANSLATION_CONCURRENCY', 3, 1, 3),
+    maxActiveTranslations: integer('MAX_ACTIVE_TRANSLATIONS', 1, 1, 1),
+    geminiWindowMs: integer('GEMINI_RATE_WINDOW_MS', 60_000, 10_000, 120_000),
+    geminiWindowMaxCalls: integer('GEMINI_RATE_MAX_CALLS', 12, 1, 13),
+    geminiBurstThreshold: integer('GEMINI_BURST_THRESHOLD', 10, 1, 12),
+    geminiBurstIntervalMs: integer('GEMINI_BURST_INTERVAL_MS', 1_750, 1_500, 2_000),
+    geminiSafeIntervalMs: integer('GEMINI_SAFE_INTERVAL_MS', 4_100, 3_800, 4_100),
+    gemini429PauseMs: integer('GEMINI_429_PAUSE_MS', 15_000, 10_000, 15_000),
     clientDeadlineMs: integer('CLIENT_DEADLINE_MS', 180_000, 30_000, 300_000),
     publicBaseUrl: (process.env.PUBLIC_BASE_URL ?? '').replace(/\/$/, ''), missing: [],
   };

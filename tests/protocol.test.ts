@@ -20,7 +20,9 @@ test('manifest and listing keep Balanced first without starting a translation jo
     port: 0, geminiKey: 'test', translationModel: 'lite', contextModel: 'strong', repairModel: 'strong',
     opensubtitlesKey: 'test', opensubtitlesUsername: '', opensubtitlesPassword: '', opensubtitlesUserAgent: 'test',
     accessKey: '1234567890abcdef', cacheDir: '.', cacheTtlDays: 1, cacheMaxBytes: 1024,
-    translationConcurrency: 3, maxActiveTranslations: 1, requestIntervalMs: 0, clientDeadlineMs: 180_000,
+    translationConcurrency: 3, maxActiveTranslations: 1, geminiWindowMs: 60_000, geminiWindowMaxCalls: 12,
+    geminiBurstThreshold: 10, geminiBurstIntervalMs: 1_750, geminiSafeIntervalMs: 4_100,
+    gemini429PauseMs: 15_000, clientDeadlineMs: 180_000,
     publicBaseUrl: '', missing: [],
   };
   const cache = new TrackingMemoryCache();
@@ -85,7 +87,9 @@ test('one subtitle selection waits for and returns the completed SRT', async (t)
     port: 0, geminiKey: 'test', translationModel: 'lite', contextModel: 'strong', repairModel: 'strong',
     opensubtitlesKey: 'test', opensubtitlesUsername: '', opensubtitlesPassword: '', opensubtitlesUserAgent: 'test',
     accessKey: '1234567890abcdef', cacheDir: '.', cacheTtlDays: 1, cacheMaxBytes: 1024,
-    translationConcurrency: 2, maxActiveTranslations: 1, requestIntervalMs: 0, clientDeadlineMs: 180_000,
+    translationConcurrency: 2, maxActiveTranslations: 1, geminiWindowMs: 60_000, geminiWindowMaxCalls: 12,
+    geminiBurstThreshold: 10, geminiBurstIntervalMs: 1_750, geminiSafeIntervalMs: 4_100,
+    gemini429PauseMs: 15_000, clientDeadlineMs: 180_000,
     publicBaseUrl: '', missing: [],
   };
   const cache = new TrackingMemoryCache();
@@ -125,7 +129,9 @@ test('an explicit English stream subtitle is cached and preferred over OpenSubti
     port: 0, geminiKey: 'test', translationModel: 'lite', contextModel: 'strong', repairModel: 'strong',
     opensubtitlesKey: 'test', opensubtitlesUsername: '', opensubtitlesPassword: '', opensubtitlesUserAgent: 'test',
     accessKey: '1234567890abcdef', cacheDir: '.', cacheTtlDays: 1, cacheMaxBytes: 1024,
-    translationConcurrency: 2, maxActiveTranslations: 1, requestIntervalMs: 0, clientDeadlineMs: 180_000,
+    translationConcurrency: 2, maxActiveTranslations: 1, geminiWindowMs: 60_000, geminiWindowMaxCalls: 12,
+    geminiBurstThreshold: 10, geminiBurstIntervalMs: 1_750, geminiSafeIntervalMs: 4_100,
+    gemini429PauseMs: 15_000, clientDeadlineMs: 180_000,
     publicBaseUrl: '', missing: [],
   };
   const cache = new TrackingMemoryCache(); let searches = 0; let openSubtitleDownloads = 0; let directDownloads = 0;
