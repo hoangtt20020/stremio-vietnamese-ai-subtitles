@@ -63,6 +63,30 @@ test('incomplete Gemini output preserves valid translations and falls back per m
   assert.equal(result.metrics.fallbackReason, 'partial-output-fallback');
 });
 
+test('translation schema stays open and relies on soft reconciliation for missing cues', async () => {
+  const schemas: Record<string, unknown>[] = [];
+  const model: JsonModel = {
+    async generateJson<T>({ prompt, schema }: { model: string; prompt: string; schema: Record<string, unknown> }): Promise<T> {
+      if (!prompt.includes('TARGET=')) return [] as T;
+      schemas.push(schema);
+      const targetLine = prompt.split('\n').find((line) => line.startsWith('TARGET=')) ?? 'TARGET=[]';
+      const target = JSON.parse(targetLine.slice('TARGET='.length)) as Array<{ index: number }>;
+      return target[0] ? [{ index: target[0].index, text: 'Bản dịch một phần' }] as T : [] as T;
+    },
+  };
+
+  const result = await moduleWith(model).translate({ sourceId: 'open-schema', sourceText: srt,
+    media: { type: 'movie', imdbId: 'tt-open-schema' }, profile: 'fast' });
+
+  assert.ok(schemas.length > 0);
+  for (const schema of schemas) {
+    assert.equal('minItems' in schema, false);
+    assert.equal('maxItems' in schema, false);
+  }
+  assert.match(result.srt, /Bản dịch một phần/);
+  assert.match(result.srt, /Yes, Peter\./);
+});
+
 test('Maximum profile limits a title to at most one repaired chunk', async () => {
   const longSrt = Array.from({ length: 180 }, (_, index) => {
     const cue = index + 1;
