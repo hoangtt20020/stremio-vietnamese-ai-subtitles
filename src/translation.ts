@@ -48,7 +48,7 @@ const dialogueBibleSchema = {
   type: 'object', required: ['tone', 'characters'],
   properties: {
     tone: { type: 'string' },
-    characters: { type: 'array', maxItems: 6, items: { type: 'object', required: ['name', 'role', 'pronoun'], properties: {
+    characters: { type: 'array', items: { type: 'object', required: ['name', 'role', 'pronoun'], properties: {
       name: { type: 'string' }, role: { type: 'string' }, pronoun: { type: 'string' },
     } } },
   },
@@ -244,7 +244,7 @@ export class SubtitleTranslationModule {
     metrics.modelCalls += 1;
     return this.dependencies.model.generateJson<ModelOutputItem[]>({
       model, prompt,
-      schema: { ...translationSchema, minItems: target.length, maxItems: target.length },
+      schema: translationSchema,
       temperature: 0.2,
       timeoutMs: 45_000,
       maxOutputTokens: Math.min(16_384, Math.max(4_096, target.length * 96)),
@@ -311,7 +311,7 @@ export class SubtitleTranslationModule {
     metrics.modelCalls += 1;
     const output = await this.dependencies.model.generateJson<ModelOutputItem[]>({
       model: this.dependencies.policy.repairModel, prompt,
-      schema: { ...translationSchema, minItems: translated.cues.length, maxItems: translated.cues.length },
+      schema: translationSchema,
       timeoutMs: 45_000, maxAttempts: 1,
       maxOutputTokens: Math.min(16_384, Math.max(4_096, translated.cues.length * 96)),
       ...(signal ? { signal } : {}),
