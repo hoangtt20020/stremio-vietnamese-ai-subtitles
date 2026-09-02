@@ -1,5 +1,6 @@
 export type MediaType = 'movie' | 'series';
 export type TranslationProfile = 'balanced' | 'fast' | 'maximum';
+export type RateLimitMode = 'burst' | 'safe';
 
 export interface Cue { index: number; timing: string; text: string }
 export interface MediaIdentity {
@@ -30,7 +31,7 @@ export interface JsonModel {
   generateJson<T>(request: {
     model: string; prompt: string; schema: Record<string, unknown>; temperature?: number;
     timeoutMs?: number; signal?: AbortSignal; maxAttempts?: number; retry429BaseMs?: number;
-    maxOutputTokens?: number;
+    maxOutputTokens?: number; rateLimitMode?: RateLimitMode;
   }): Promise<T>;
 }
 export interface CacheStore {

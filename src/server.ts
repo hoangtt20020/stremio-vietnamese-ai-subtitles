@@ -7,7 +7,11 @@ import { JobGate, SubtitleTranslationModule } from './translation.js';
 
 const config = loadConfig();
 const cache = new FileCacheAdapter(config.cacheDir, config.cacheTtlDays, config.cacheMaxBytes);
-const model = new GeminiModelAdapter(config.geminiKey, config.requestIntervalMs);
+const model = new GeminiModelAdapter(config.geminiKey, {
+  windowMs: config.geminiWindowMs, maxCalls: config.geminiWindowMaxCalls,
+  burstThreshold: config.geminiBurstThreshold, burstIntervalMs: config.geminiBurstIntervalMs,
+  safeIntervalMs: config.geminiSafeIntervalMs, minimum429PauseMs: config.gemini429PauseMs,
+});
 const translator = new SubtitleTranslationModule({ model, cache, policy: {
   contextModel: config.contextModel, translationModel: config.translationModel,
   repairModel: config.repairModel, concurrency: config.translationConcurrency,

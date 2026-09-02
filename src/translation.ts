@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { parseSrt, planChunks, serializeSrt, stableCuePayload, type CueChunk } from './srt.js';
-import type { CacheStore, Cue, DialogueBible, JsonModel, TranslationArtifact, TranslationMetrics, TranslationProfile, TranslationRequest } from './types.js';
+import type { CacheStore, Cue, DialogueBible, JsonModel, RateLimitMode, TranslationArtifact, TranslationMetrics, TranslationProfile, TranslationRequest } from './types.js';
 
 const PIPELINE_VERSION = '2.3.0';
 const CONTEXT_PROMPT_VERSION = 'dialogue-bible-compact-v2';
@@ -103,12 +103,16 @@ export class SubtitleTranslationModule {
     }
 
     metrics.cacheMisses += 1;
+    const cues = parseSrt(request.sourceText);
+    const chunks = planChunks(cues);
+    const rateLimitMode: RateLimitMode = chunks.length > 12 ? 'safe' : 'burst';
+    metrics.chunks = chunks.length;
     let effectiveProfile = request.profile;
     let bible = emptyBible();
     if (request.profile !== 'fast') {
       const analysisStarted = Date.now();
       try {
-        bible = await this.getDialogueBible(request, sourceHash, metrics, signal);
+        bible = await this.getDialogueBible(request, sourceHash, metrics, rateLimitMode, signal);
       } catch (error) {
         if (request.profile !== 'balanced') throw error;
         effectiveProfile = 'fast';
@@ -118,12 +122,9 @@ export class SubtitleTranslationModule {
       }
     }
 
-    const cues = parseSrt(request.sourceText);
-    const chunks = planChunks(cues);
-    metrics.chunks = chunks.length;
     const translationStarted = Date.now();
     const translatedChunks = await this.parallelMap(chunks, this.dependencies.policy.concurrency, async (chunk) =>
-      this.translateChunk(chunk, bible, sourceHash, effectiveProfile, metrics, signal));
+      this.translateChunk(chunk, bible, sourceHash, effectiveProfile, metrics, rateLimitMode, signal));
     metrics.translationMs = Date.now() - translationStarted;
 
     const repairStarted = Date.now();
@@ -133,7 +134,7 @@ export class SubtitleTranslationModule {
       const sourceChunk = chunks[index];
       if (!sourceChunk) return item;
       try {
-        const result = await this.repairChunk(sourceChunk, item, bible, metrics, signal);
+        const result = await this.repairChunk(sourceChunk, item, bible, metrics, rateLimitMode, signal);
         metrics.repairedChunks += 1;
         return result;
       } catch {
@@ -165,7 +166,7 @@ export class SubtitleTranslationModule {
   }
 
   private async getDialogueBible(request: TranslationRequest, sourceHash: string, metrics: TranslationMetrics,
-    signal?: AbortSignal): Promise<DialogueBible> {
+    rateLimitMode: RateLimitMode, signal?: AbortSignal): Promise<DialogueBible> {
     const key = `context:${CONTEXT_PROMPT_VERSION}:${sourceHash}:${this.dependencies.policy.contextModel}`;
     const cached = await this.dependencies.cache.get(key);
     if (cached) {
@@ -190,7 +191,7 @@ export class SubtitleTranslationModule {
     metrics.modelCalls += 1;
     const bible = safeBible(await this.dependencies.model.generateJson<DialogueBible>({
       model: this.dependencies.policy.contextModel, prompt, schema: dialogueBibleSchema,
-      timeoutMs: 10_000, maxAttempts: 1, maxOutputTokens: 2_048,
+      timeoutMs: 10_000, maxAttempts: 1, maxOutputTokens: 2_048, rateLimitMode,
       ...(signal ? { signal } : {}),
     }));
     await this.dependencies.cache.set(key, JSON.stringify(bible));
@@ -198,7 +199,8 @@ export class SubtitleTranslationModule {
   }
 
   private async translateChunk(chunk: CueChunk, bible: DialogueBible, sourceHash: string,
-    profile: TranslationProfile, metrics: TranslationMetrics, signal?: AbortSignal): Promise<ChunkTranslation> {
+    profile: TranslationProfile, metrics: TranslationMetrics, rateLimitMode: RateLimitMode,
+    signal?: AbortSignal): Promise<ChunkTranslation> {
     const model = profile === 'maximum' ? this.dependencies.policy.contextModel : this.dependencies.policy.translationModel;
     const bibleHash = hash(JSON.stringify(bible));
     const key = `chunk:${TRANSLATION_PROMPT_VERSION}:${sourceHash}:${bibleHash}:${profile}:${model}:${chunk.id}`;
@@ -217,7 +219,7 @@ export class SubtitleTranslationModule {
     }
 
     metrics.cacheMisses += 1;
-    const output = await this.requestTranslation(chunk, chunk.target, bible, model, metrics, signal);
+    const output = await this.requestTranslation(chunk, chunk.target, bible, model, metrics, rateLimitMode, signal);
     const reconciled = this.reconcileOutput(chunk.target, output);
 
     if (!reconciled.missingIndexes.length) {
@@ -227,7 +229,7 @@ export class SubtitleTranslationModule {
   }
 
   private async requestTranslation(chunk: CueChunk, target: Cue[], bible: DialogueBible, model: string,
-    metrics: TranslationMetrics, signal?: AbortSignal): Promise<unknown> {
+    metrics: TranslationMetrics, rateLimitMode: RateLimitMode, signal?: AbortSignal): Promise<unknown> {
     const compactBible = { tone: bible.tone, characters: bible.characters };
     const prompt = [
       'Translate TARGET English subtitle cues into natural spoken Vietnamese. Output TARGET cues only.',
@@ -247,6 +249,7 @@ export class SubtitleTranslationModule {
       schema: translationSchema,
       temperature: 0.2,
       timeoutMs: 45_000,
+      rateLimitMode,
       maxOutputTokens: Math.min(16_384, Math.max(4_096, target.length * 96)),
       ...(model !== this.dependencies.policy.translationModel ? { maxAttempts: 1 } : {}),
       ...(signal ? { signal } : {}),
@@ -298,7 +301,7 @@ export class SubtitleTranslationModule {
   }
 
   private async repairChunk(chunk: CueChunk, translated: ChunkTranslation, bible: DialogueBible,
-    metrics: TranslationMetrics, signal?: AbortSignal): Promise<ChunkTranslation> {
+    metrics: TranslationMetrics, rateLimitMode: RateLimitMode, signal?: AbortSignal): Promise<ChunkTranslation> {
     const prompt = [
       'Audit and revise these Vietnamese subtitle cues. Output every cue exactly once.',
       'Correct unnatural pronouns/address terms, inconsistent names, untranslated English, and lost formatting.',
@@ -312,7 +315,7 @@ export class SubtitleTranslationModule {
     const output = await this.dependencies.model.generateJson<ModelOutputItem[]>({
       model: this.dependencies.policy.repairModel, prompt,
       schema: translationSchema,
-      timeoutMs: 45_000, maxAttempts: 1,
+      timeoutMs: 45_000, maxAttempts: 1, rateLimitMode,
       maxOutputTokens: Math.min(16_384, Math.max(4_096, translated.cues.length * 96)),
       ...(signal ? { signal } : {}),
     });
