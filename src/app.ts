@@ -8,8 +8,8 @@ import type { OpenSubtitlesAdapter } from './opensubtitles.js';
 import { DirectSubtitleAdapter } from './direct-subtitles.js';
 
 const manifestBase = {
-  version: '2.2.2',
-  description: 'Phụ đề tiếng Việt theo ngữ cảnh: Cân bằng, Nhanh hoặc Tối đa',
+  version: '2.4.1',
+  description: 'Phụ đề tiếng Việt AI tối ưu độ trễ: Cân bằng hoặc Nhanh',
   resources: [{ name: 'subtitles', types: ['movie', 'series'], idPrefixes: ['tt'] }],
   types: ['movie', 'series'], catalogs: [], behaviorHints: { configurable: false },
 };
@@ -17,7 +17,6 @@ const manifestBase = {
 const profileNames: Record<TranslationProfile, string> = {
   balanced: 'Vietnamese AI · Cân bằng',
   fast: 'Vietnamese AI · Nhanh',
-  maximum: 'Vietnamese AI · Tối đa',
 };
 
 export function profileManifest(profile: TranslationProfile) {
@@ -31,7 +30,6 @@ export function subtitleChoices(): Array<{ profile: TranslationProfile; label: s
   return [
     { profile: 'balanced', label: '🇻🇳 AI Cân bằng · Khuyến nghị' },
     { profile: 'fast', label: '🇻🇳 AI Nhanh' },
-    { profile: 'maximum', label: '🇻🇳 AI Tối đa' },
   ];
 }
 
@@ -82,7 +80,9 @@ export function createApp(deps: {
   cache: CacheStore; gate: JobGate; directSubtitles?: DirectSubtitleAdapter;
   logger?: Pick<Console, 'info' | 'warn' | 'error'>;
 }): http.Server {
-  const logger = deps.logger ?? console; const jobs = new Map<string, Promise<string>>();
+  const logger = deps.logger ?? console;
+  const jobs = new Map<string, { profile: TranslationProfile; promise: Promise<string> }>();
+  const prefetchTimers = new Map<string, NodeJS.Timeout>();
   const directSubtitles = deps.directSubtitles ?? new DirectSubtitleAdapter();
   const basePath = `/${encodeURIComponent(deps.config.accessKey)}`;
   const activity: Record<string, unknown> = { lastSuccessAt: null, lastErrorAt: null, lastError: null, lastMetrics: null };
@@ -123,20 +123,58 @@ export function createApp(deps: {
     }));
   }
 
-  async function makeSubtitle(sourceId: string, profile: TranslationProfile, media: MediaIdentity): Promise<string> {
-    const jobKey = `${sourceId}:${profile}`; const existing = jobs.get(jobKey); if (existing) return existing;
+  function cancelPrefetch(sourceId: string): void {
+    const timer = prefetchTimers.get(sourceId);
+    if (timer) clearTimeout(timer);
+    prefetchTimers.delete(sourceId);
+  }
+
+  async function makeSubtitle(sourceId: string, profile: TranslationProfile, media: MediaIdentity,
+    reason: 'selected' | 'prefetch'): Promise<string> {
+    if (reason === 'selected') cancelPrefetch(sourceId);
+    const existing = jobs.get(sourceId);
+    if (existing) {
+      logger.info('Translation job coalesced', {
+        sourceId, requestedProfile: profile, runningProfile: existing.profile,
+      });
+      return existing.promise;
+    }
     const job = deps.gate.run(async () => {
       const source = await sourceText(sourceId);
       const artifact = await deps.translator.translate({ sourceId, sourceText: source, media, profile });
       activity.lastSuccessAt = new Date().toISOString(); activity.lastError = null; activity.lastMetrics = artifact.metrics;
       logger.info('Translation complete', { sourceId, requestedProfile: profile, effectiveProfile: artifact.effectiveProfile,
-        cacheHit: artifact.cacheHit, totalMs: artifact.metrics.totalMs, modelCalls: artifact.metrics.modelCalls });
+        cacheHit: artifact.cacheHit, totalMs: artifact.metrics.totalMs, chunks: artifact.metrics.chunks,
+        modelCalls: artifact.metrics.modelCalls, translationCalls: artifact.metrics.translationCalls,
+        recoveryCalls: artifact.metrics.recoveryCalls, repairCalls: artifact.metrics.repairCalls,
+        failedChunks: artifact.metrics.failedChunks, fallbackReason: artifact.metrics.fallbackReason ?? null });
       return artifact.srt;
     }).catch((error: unknown) => {
       const message = error instanceof Error ? error.message : 'Unknown error';
       activity.lastErrorAt = new Date().toISOString(); activity.lastError = message.slice(0, 160); throw error;
-    }).finally(() => jobs.delete(jobKey));
-    jobs.set(jobKey, job); return job;
+    }).finally(() => {
+      if (jobs.get(sourceId)?.promise === job) jobs.delete(sourceId);
+    });
+    jobs.set(sourceId, { profile, promise: job });
+    return job;
+  }
+
+  function scheduleBalancedPrefetch(sourceId: string, media: MediaIdentity): void {
+    if (jobs.has(sourceId) || prefetchTimers.has(sourceId)) return;
+    const timer = setTimeout(() => {
+      prefetchTimers.delete(sourceId);
+      const gate = deps.gate.status();
+      if (jobs.has(sourceId) || gate.active > 0 || gate.queued > 0) {
+        logger.info('Balanced prefetch skipped', { sourceId, reason: 'queue-capacity' });
+        return;
+      }
+      void makeSubtitle(sourceId, 'balanced', media, 'prefetch').catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : 'Unknown error';
+        logger.warn('Balanced prefetch failed', { sourceId, message: message.slice(0, 160) });
+      });
+    }, deps.config.prefetchDelayMs);
+    timer.unref();
+    prefetchTimers.set(sourceId, timer);
   }
 
   return http.createServer(async (req, res) => {
@@ -144,17 +182,17 @@ export function createApp(deps: {
       const url = new URL(req.url ?? '/', `http://${req.headers.host || 'localhost'}`);
       if (req.method === 'OPTIONS') { res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, OPTIONS' }); return res.end(); }
       if (url.pathname === '/health') return json(res, 200, { ok: true, configured: !deps.config.missing.length,
-        missing: deps.config.missing, profiles: ['balanced', 'fast', 'maximum'], models: {
-          context: deps.config.contextModel, translation: deps.config.translationModel, repair: deps.config.repairModel },
+        missing: deps.config.missing, profiles: ['balanced', 'fast'], models: {
+          context: deps.config.contextModel, translation: deps.config.translationModel },
         clientDeadlineMs: deps.config.clientDeadlineMs, cache: await deps.cache.stats(), jobs: deps.gate.status(), activity });
       if (url.pathname === '/') return json(res, 200, { name: manifest.name, status: 'online', version: manifest.version });
       if (!url.pathname.startsWith(`${basePath}/`)) return json(res, 404, { error: 'Not found' });
       if (deps.config.missing.length) return json(res, 503, { error: 'Server configuration is incomplete', missing: deps.config.missing });
       if (url.pathname === `${basePath}/manifest.json`) return json(res, 200, manifest);
-      const profileManifestMatch = url.pathname.match(new RegExp(`^${basePath}/(fast|maximum)/manifest\\.json$`));
+      const profileManifestMatch = url.pathname.match(new RegExp(`^${basePath}/(fast)/manifest\\.json$`));
       if (profileManifestMatch?.[1]) return json(res, 200, profileManifest(profileManifestMatch[1] as TranslationProfile));
 
-      let match = url.pathname.match(new RegExp(`^${basePath}/(?:(fast|maximum)/)?subtitles/(movie|series)/([^/]+?)(?:/([^/]+))?\\.json$`));
+      let match = url.pathname.match(new RegExp(`^${basePath}/(?:(fast)/)?subtitles/(movie|series)/([^/]+?)(?:/([^/]+))?\\.json$`));
       if (match?.[2] && match[3]) {
         const selectedProfile = (match[1] ?? 'balanced') as TranslationProfile;
         const media = parseVideo(match[2], match[3], match[4]);
@@ -167,10 +205,13 @@ export function createApp(deps: {
           return [{ id: `vi-ai-v2-${choice.profile}-${source.id}`, lang: 'vie', label: choice.label, name: choice.label,
             url: `${origin}${basePath}/subtitle/${source.id}/${choice.profile}.srt?${query}&v=10` }];
         });
-        return json(res, 200, { subtitles });
+        json(res, 200, { subtitles });
+        const defaultSource = sources[0];
+        if (selectedProfile === 'balanced' && defaultSource) scheduleBalancedPrefetch(defaultSource.id, media);
+        return;
       }
 
-      match = url.pathname.match(new RegExp(`^${basePath}/subtitle/([a-z0-9-]+)(?:/(balanced|fast|maximum))?\\.srt$`));
+      match = url.pathname.match(new RegExp(`^${basePath}/subtitle/([a-z0-9-]+)(?:/(balanced|fast))?\\.srt$`));
       if (match?.[1]) {
         const profile = (match[2] ?? 'balanced') as TranslationProfile;
         const media: MediaIdentity = { type: url.searchParams.get('type') === 'series' ? 'series' : 'movie', imdbId: url.searchParams.get('imdbId') ?? '' };
@@ -179,7 +220,7 @@ export function createApp(deps: {
         const title = url.searchParams.get('title'); if (title) media.title = title;
         let srt: string; let cacheControl = 'public, max-age=2592000'; let subtitleStatus = 'ready';
         try {
-          const result = await waitForClient(makeSubtitle(match[1], profile, media), deps.config.clientDeadlineMs);
+          const result = await waitForClient(makeSubtitle(match[1], profile, media, 'selected'), deps.config.clientDeadlineMs);
           if (result === CLIENT_DEADLINE) {
             subtitleStatus = 'timeout'; cacheControl = 'no-store';
             srt = '1\n00:00:01,000 --> 00:00:15,000\n[AI] Quá trình dịch vượt quá thời gian chờ an toàn. Job vẫn tiếp tục chạy nền.\n';

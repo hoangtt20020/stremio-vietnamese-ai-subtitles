@@ -70,3 +70,21 @@ test('Gemini rejects an empty prompt before sending a request', async () => {
   }), /prompt is empty/);
   assert.equal(calls, 0);
 });
+
+test('Gemini retries one transient timeout and then returns the translation', async () => {
+  let calls = 0;
+  const fetchImpl: typeof fetch = async () => {
+    calls += 1;
+    if (calls === 1) throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '[{"index":0,"text":"Xong"}]' }] } }] }), {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    });
+  };
+  const adapter = new GeminiModelAdapter('secret', limits, fetchImpl, async () => undefined);
+  const result = await adapter.generateJson<Array<{ index: number; text: string }>>({
+    model: 'gemini-test', prompt: 'translate', schema: { type: 'array' }, maxAttempts: 2,
+  });
+
+  assert.equal(calls, 2);
+  assert.equal(result[0]?.text, 'Xong');
+});

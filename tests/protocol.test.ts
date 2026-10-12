@@ -15,14 +15,14 @@ class TrackingMemoryCache extends MemoryCacheAdapter {
   }
 }
 
-test('manifest and listing keep Balanced first without starting a translation job', async (t) => {
+test('manifest and listing keep Balanced first and start one delayed prefetch', async (t) => {
   const config: AppConfig = {
-    port: 0, geminiKey: 'test', translationModel: 'lite', contextModel: 'strong', repairModel: 'strong',
+    port: 0, geminiKey: 'test', translationModel: 'lite', contextModel: 'strong',
     opensubtitlesKey: 'test', opensubtitlesUsername: '', opensubtitlesPassword: '', opensubtitlesUserAgent: 'test',
     accessKey: '1234567890abcdef', cacheDir: '.', cacheTtlDays: 1, cacheMaxBytes: 1024,
     translationConcurrency: 3, maxActiveTranslations: 1, geminiWindowMs: 60_000, geminiWindowMaxCalls: 12,
     geminiBurstThreshold: 10, geminiBurstIntervalMs: 1_750, geminiSafeIntervalMs: 4_100,
-    gemini429PauseMs: 15_000, clientDeadlineMs: 180_000,
+    gemini429PauseMs: 15_000, clientDeadlineMs: 180_000, prefetchDelayMs: 20,
     publicBaseUrl: '', missing: [],
   };
   const cache = new TrackingMemoryCache();
@@ -33,7 +33,8 @@ test('manifest and listing keep Balanced first without starting a translation jo
       return { srt: '1\n00:00:00,000 --> 00:00:01,000\nXong\n', requestedProfile: 'balanced',
         effectiveProfile: 'balanced', sourceHash: 'hash', cacheHit: false,
         metrics: { totalMs: 60, analysisMs: 10, translationMs: 50, repairMs: 0, modelCalls: 1,
-          cacheHits: 0, cacheMisses: 1, chunks: 1, repairedChunks: 0 } };
+          translationCalls: 1, recoveryCalls: 0, repairCalls: 0,
+          cacheHits: 0, cacheMisses: 1, chunks: 1, failedChunks: 0 } };
     },
   } as unknown as SubtitleTranslationModule;
   let downloads = 0;
@@ -50,12 +51,14 @@ test('manifest and listing keep Balanced first without starting a translation jo
   const manifestResponse = await fetch(`${base}/manifest.json`);
   assert.equal(manifestResponse.status, 200); assert.equal(manifestResponse.headers.get('access-control-allow-origin'), '*');
   const balancedManifest = await manifestResponse.json() as { version: string; name: string; id: string };
-  assert.equal(balancedManifest.version, '2.2.2');
+  assert.equal(balancedManifest.version, '2.4.1');
   assert.equal(balancedManifest.name, 'Vietnamese AI · Cân bằng');
   const fastManifestResponse = await fetch(`${base}/fast/manifest.json`);
   const fastManifest = await fastManifestResponse.json() as { name: string; id: string };
   assert.equal(fastManifest.name, 'Vietnamese AI · Nhanh');
   assert.notEqual(fastManifest.id, balancedManifest.id);
+  const removedMaximum = await fetch(`${base}/maximum/manifest.json`);
+  assert.equal(removedMaximum.status, 404);
   const [catalogResponse, duplicateCatalogResponse] = await Promise.all([
     fetch(`${base}/subtitles/movie/tt10872600.json`),
     fetch(`${base}/subtitles/movie/tt10872600.json`),
@@ -72,24 +75,107 @@ test('manifest and listing keep Balanced first without starting a translation jo
   assert.match(fastPayload.subtitles[0]?.url ?? '', /fast\.srt/);
   const cors = await fetch(`${base}/manifest.json`, { method: 'OPTIONS' }); assert.equal(cors.status, 204);
 
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(translatedProfiles, []);
-  assert.equal(downloads, 0);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(translatedProfiles, ['balanced']);
+  assert.equal(downloads, 1);
 
   const selected = await fetch(payload.subtitles[0]?.url ?? '');
   assert.match(await selected.text(), /Xong/);
-  assert.deepEqual(translatedProfiles, ['balanced']);
+  assert.deepEqual(translatedProfiles, ['balanced', 'balanced']);
   assert.equal(downloads, 1);
 });
 
-test('one subtitle selection waits for and returns the completed SRT', async (t) => {
+test('an explicit Fast selection cancels delayed Balanced prefetch', async (t) => {
   const config: AppConfig = {
-    port: 0, geminiKey: 'test', translationModel: 'lite', contextModel: 'strong', repairModel: 'strong',
+    port: 0, geminiKey: 'test', translationModel: 'lite', contextModel: 'strong',
     opensubtitlesKey: 'test', opensubtitlesUsername: '', opensubtitlesPassword: '', opensubtitlesUserAgent: 'test',
     accessKey: '1234567890abcdef', cacheDir: '.', cacheTtlDays: 1, cacheMaxBytes: 1024,
     translationConcurrency: 2, maxActiveTranslations: 1, geminiWindowMs: 60_000, geminiWindowMaxCalls: 12,
     geminiBurstThreshold: 10, geminiBurstIntervalMs: 1_750, geminiSafeIntervalMs: 4_100,
-    gemini429PauseMs: 15_000, clientDeadlineMs: 180_000,
+    gemini429PauseMs: 15_000, clientDeadlineMs: 180_000, prefetchDelayMs: 40,
+    publicBaseUrl: '', missing: [],
+  };
+  const profiles: string[] = [];
+  const translator = { async translate(request: { profile: string }) {
+    profiles.push(request.profile);
+    return { srt: '1\n00:00:00,000 --> 00:00:01,000\nNhanh\n', requestedProfile: request.profile,
+      effectiveProfile: request.profile, sourceHash: 'hash', cacheHit: false,
+      metrics: { totalMs: 1, analysisMs: 0, translationMs: 1, repairMs: 0, modelCalls: 1,
+        translationCalls: 1, recoveryCalls: 0, repairCalls: 0,
+        cacheHits: 0, cacheMisses: 1, chunks: 1, failedChunks: 0 } };
+  } } as unknown as SubtitleTranslationModule;
+  const opensubtitles = { async search() { return [{ fileId: 8, fileName: 'movie.srt', release: 'Movie',
+    downloads: 1, hearingImpaired: false }]; }, async download() {
+    return '1\n00:00:00,000 --> 00:00:01,000\nHello\n';
+  } } as unknown as OpenSubtitlesAdapter;
+  const server = createApp({ config, opensubtitles, translator, cache: new MemoryCacheAdapter(), gate: new JobGate(1),
+    logger: { info() {}, warn() {}, error() {} } });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve)); t.after(() => server.close());
+  const address = server.address(); if (!address || typeof address === 'string') throw new Error('missing test address');
+  const base = `http://127.0.0.1:${address.port}/1234567890abcdef`;
+  await (await fetch(`${base}/subtitles/movie/tt1.json`)).json();
+  const fastListing = await fetch(`${base}/fast/subtitles/movie/tt1.json`);
+  const payload = await fastListing.json() as { subtitles: Array<{ url: string }> };
+  const response = await fetch(payload.subtitles[0]?.url ?? '');
+  assert.match(await response.text(), /Nhanh/);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.deepEqual(profiles, ['fast']);
+});
+
+test('Fast selection coalesces with an already-running Balanced prefetch', async (t) => {
+  const config: AppConfig = {
+    port: 0, geminiKey: 'test', translationModel: 'lite', contextModel: 'strong',
+    opensubtitlesKey: 'test', opensubtitlesUsername: '', opensubtitlesPassword: '', opensubtitlesUserAgent: 'test',
+    accessKey: '1234567890abcdef', cacheDir: '.', cacheTtlDays: 1, cacheMaxBytes: 1024,
+    translationConcurrency: 2, maxActiveTranslations: 1, geminiWindowMs: 60_000, geminiWindowMaxCalls: 12,
+    geminiBurstThreshold: 10, geminiBurstIntervalMs: 1_750, geminiSafeIntervalMs: 4_100,
+    gemini429PauseMs: 15_000, clientDeadlineMs: 180_000, prefetchDelayMs: 10,
+    publicBaseUrl: '', missing: [],
+  };
+  const profiles: string[] = [];
+  let finishTranslation: (() => void) | undefined;
+  const translationCanFinish = new Promise<void>((resolve) => { finishTranslation = resolve; });
+  const translator = { async translate(request: { profile: string }) {
+    profiles.push(request.profile);
+    await translationCanFinish;
+    return { srt: '1\n00:00:00,000 --> 00:00:01,000\nDùng chung\n', requestedProfile: request.profile,
+      effectiveProfile: request.profile, sourceHash: 'hash', cacheHit: false,
+      metrics: { totalMs: 30, analysisMs: 5, translationMs: 25, repairMs: 0, modelCalls: 1,
+        translationCalls: 1, recoveryCalls: 0, repairCalls: 0,
+        cacheHits: 0, cacheMisses: 1, chunks: 1, failedChunks: 0 } };
+  } } as unknown as SubtitleTranslationModule;
+  const opensubtitles = { async search() { return [{ fileId: 9, fileName: 'movie.srt', release: 'Movie',
+    downloads: 1, hearingImpaired: false }]; }, async download() {
+    return '1\n00:00:00,000 --> 00:00:01,000\nHello\n';
+  } } as unknown as OpenSubtitlesAdapter;
+  const server = createApp({ config, opensubtitles, translator, cache: new MemoryCacheAdapter(), gate: new JobGate(1),
+    logger: { info() {}, warn() {}, error() {} } });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve)); t.after(() => server.close());
+  const address = server.address(); if (!address || typeof address === 'string') throw new Error('missing test address');
+  const base = `http://127.0.0.1:${address.port}/1234567890abcdef`;
+  await (await fetch(`${base}/subtitles/movie/tt1.json`)).json();
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.deepEqual(profiles, ['balanced']);
+
+  const fastListing = await fetch(`${base}/fast/subtitles/movie/tt1.json`);
+  const payload = await fastListing.json() as { subtitles: Array<{ url: string }> };
+  const selected = fetch(payload.subtitles[0]?.url ?? '');
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(profiles, ['balanced']);
+  finishTranslation?.();
+  const response = await selected;
+  assert.match(await response.text(), /Dùng chung/);
+  assert.deepEqual(profiles, ['balanced']);
+});
+
+test('one subtitle selection waits for and returns the completed SRT', async (t) => {
+  const config: AppConfig = {
+    port: 0, geminiKey: 'test', translationModel: 'lite', contextModel: 'strong',
+    opensubtitlesKey: 'test', opensubtitlesUsername: '', opensubtitlesPassword: '', opensubtitlesUserAgent: 'test',
+    accessKey: '1234567890abcdef', cacheDir: '.', cacheTtlDays: 1, cacheMaxBytes: 1024,
+    translationConcurrency: 2, maxActiveTranslations: 1, geminiWindowMs: 60_000, geminiWindowMaxCalls: 12,
+    geminiBurstThreshold: 10, geminiBurstIntervalMs: 1_750, geminiSafeIntervalMs: 4_100,
+    gemini429PauseMs: 15_000, clientDeadlineMs: 180_000, prefetchDelayMs: 2_500,
     publicBaseUrl: '', missing: [],
   };
   const cache = new TrackingMemoryCache();
@@ -101,7 +187,8 @@ test('one subtitle selection waits for and returns the completed SRT', async (t)
       return { srt: '1\n00:00:00,000 --> 00:00:01,000\nXong\n', requestedProfile: 'balanced',
         effectiveProfile: 'balanced', sourceHash: 'hash', cacheHit: false,
         metrics: { totalMs: 60, analysisMs: 0, translationMs: 60, repairMs: 0, modelCalls: 1,
-          cacheHits: 0, cacheMisses: 1, chunks: 1, repairedChunks: 0 } };
+          translationCalls: 1, recoveryCalls: 0, repairCalls: 0,
+          cacheHits: 0, cacheMisses: 1, chunks: 1, failedChunks: 0 } };
     },
   } as unknown as SubtitleTranslationModule;
   const opensubtitles = { async search() { return []; }, async download() {
@@ -126,12 +213,12 @@ test('one subtitle selection waits for and returns the completed SRT', async (t)
 
 test('an explicit English stream subtitle is cached and preferred over OpenSubtitles', async (t) => {
   const config: AppConfig = {
-    port: 0, geminiKey: 'test', translationModel: 'lite', contextModel: 'strong', repairModel: 'strong',
+    port: 0, geminiKey: 'test', translationModel: 'lite', contextModel: 'strong',
     opensubtitlesKey: 'test', opensubtitlesUsername: '', opensubtitlesPassword: '', opensubtitlesUserAgent: 'test',
     accessKey: '1234567890abcdef', cacheDir: '.', cacheTtlDays: 1, cacheMaxBytes: 1024,
     translationConcurrency: 2, maxActiveTranslations: 1, geminiWindowMs: 60_000, geminiWindowMaxCalls: 12,
     geminiBurstThreshold: 10, geminiBurstIntervalMs: 1_750, geminiSafeIntervalMs: 4_100,
-    gemini429PauseMs: 15_000, clientDeadlineMs: 180_000,
+    gemini429PauseMs: 15_000, clientDeadlineMs: 180_000, prefetchDelayMs: 2_500,
     publicBaseUrl: '', missing: [],
   };
   const cache = new TrackingMemoryCache(); let searches = 0; let openSubtitleDownloads = 0; let directDownloads = 0;
@@ -147,7 +234,8 @@ test('an explicit English stream subtitle is cached and preferred over OpenSubti
     return { srt: '1\n00:00:00,000 --> 00:00:01,000\nTiếng Việt trực tiếp\n', requestedProfile: request.profile,
       effectiveProfile: request.profile, sourceHash: 'hash', cacheHit: false,
       metrics: { totalMs: 1, analysisMs: 0, translationMs: 1, repairMs: 0, modelCalls: 1,
-        cacheHits: 0, cacheMisses: 1, chunks: 1, repairedChunks: 0 } };
+        translationCalls: 1, recoveryCalls: 0, repairCalls: 0,
+        cacheHits: 0, cacheMisses: 1, chunks: 1, failedChunks: 0 } };
   } } as unknown as SubtitleTranslationModule;
   const server = createApp({ config, opensubtitles, directSubtitles, translator, cache, gate: new JobGate(1),
     logger: { info() {}, warn() {}, error() {} } });

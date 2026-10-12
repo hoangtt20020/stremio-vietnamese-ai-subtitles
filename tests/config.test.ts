@@ -32,4 +32,5 @@ test('Gemini queue defaults keep one active translation and three workers', () =
   assert.equal(config.geminiWindowMaxCalls, 12);
   assert.equal(config.geminiBurstIntervalMs, 1_750);
   assert.equal(config.geminiSafeIntervalMs, 4_100);
+  assert.equal(config.prefetchDelayMs, 2_500);
 });

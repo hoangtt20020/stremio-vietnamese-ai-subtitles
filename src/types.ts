@@ -1,5 +1,5 @@
 export type MediaType = 'movie' | 'series';
-export type TranslationProfile = 'balanced' | 'fast' | 'maximum';
+export type TranslationProfile = 'balanced' | 'fast';
 export type RateLimitMode = 'burst' | 'safe';
 
 export interface Cue { index: number; timing: string; text: string }
@@ -24,14 +24,15 @@ export interface TranslationArtifact {
 }
 export interface TranslationMetrics {
   totalMs: number; analysisMs: number; translationMs: number; repairMs: number;
-  modelCalls: number; cacheHits: number; cacheMisses: number; chunks: number; repairedChunks: number;
+  modelCalls: number; translationCalls: number; recoveryCalls: number; repairCalls: number;
+  cacheHits: number; cacheMisses: number; chunks: number; failedChunks: number;
   fallbackReason?: string;
 }
 export interface JsonModel {
   generateJson<T>(request: {
     model: string; prompt: string; schema: Record<string, unknown>; temperature?: number;
     timeoutMs?: number; signal?: AbortSignal; maxAttempts?: number; retry429BaseMs?: number;
-    maxOutputTokens?: number; rateLimitMode?: RateLimitMode;
+    retryBaseMs?: number; maxOutputTokens?: number; rateLimitMode?: RateLimitMode;
   }): Promise<T>;
 }
 export interface CacheStore {
