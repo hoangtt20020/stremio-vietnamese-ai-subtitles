@@ -5,20 +5,19 @@ function integer(name: string, fallback: number, min = 1, max = Number.MAX_SAFE_
   return Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
 }
 export interface AppConfig {
-  port: number; geminiKey: string; translationModel: string; contextModel: string; repairModel: string;
+  port: number; geminiKey: string; translationModel: string; contextModel: string;
   opensubtitlesKey: string; opensubtitlesUsername: string; opensubtitlesPassword: string;
   opensubtitlesUserAgent: string; accessKey: string; cacheDir: string; cacheTtlDays: number;
   cacheMaxBytes: number; translationConcurrency: number; maxActiveTranslations: number;
   geminiWindowMs: number; geminiWindowMaxCalls: number; geminiBurstThreshold: number;
   geminiBurstIntervalMs: number; geminiSafeIntervalMs: number; gemini429PauseMs: number;
-  clientDeadlineMs: number; publicBaseUrl: string; missing: string[];
+  clientDeadlineMs: number; prefetchDelayMs: number; publicBaseUrl: string; missing: string[];
 }
 export function loadConfig(): AppConfig {
   const config: AppConfig = {
     port: integer('PORT', 7000, 1, 65535), geminiKey: process.env.GEMINI_API_KEY ?? '',
     translationModel: process.env.GEMINI_TRANSLATION_MODEL ?? process.env.GEMINI_MODEL ?? 'gemini-3.5-flash-lite',
     contextModel: process.env.GEMINI_CONTEXT_MODEL ?? 'gemini-3.5-flash',
-    repairModel: process.env.GEMINI_REPAIR_MODEL ?? process.env.GEMINI_CONTEXT_MODEL ?? 'gemini-3.5-flash',
     opensubtitlesKey: process.env.OPENSUBTITLES_API_KEY ?? '',
     opensubtitlesUsername: process.env.OPENSUBTITLES_USERNAME ?? '',
     opensubtitlesPassword: process.env.OPENSUBTITLES_PASSWORD ?? '',
@@ -35,6 +34,7 @@ export function loadConfig(): AppConfig {
     geminiSafeIntervalMs: integer('GEMINI_SAFE_INTERVAL_MS', 4_100, 3_800, 4_100),
     gemini429PauseMs: integer('GEMINI_429_PAUSE_MS', 15_000, 10_000, 15_000),
     clientDeadlineMs: integer('CLIENT_DEADLINE_MS', 180_000, 30_000, 300_000),
+    prefetchDelayMs: integer('PREFETCH_DELAY_MS', 2_500, 0, 30_000),
     publicBaseUrl: (process.env.PUBLIC_BASE_URL ?? '').replace(/\/$/, ''), missing: [],
   };
   if (!config.geminiKey) config.missing.push('GEMINI_API_KEY');

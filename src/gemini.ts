@@ -42,25 +42,26 @@ function describeGeminiError(status: number, body: string): string {
 export class GeminiModelAdapter implements JsonModel {
   private readonly gate: SlidingWindowRateGate;
   constructor(private readonly apiKey: string, limits: SlidingWindowRateGateOptions,
-    private readonly fetchImpl: typeof fetch = fetch) {
+    private readonly fetchImpl: typeof fetch = fetch,
+    private readonly sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms))) {
     this.gate = new SlidingWindowRateGate(limits);
   }
   async generateJson<T>(request: {
     model: string; prompt: string; schema: Record<string, unknown>; temperature?: number;
     timeoutMs?: number; signal?: AbortSignal; maxAttempts?: number; retry429BaseMs?: number;
-    maxOutputTokens?: number; rateLimitMode?: RateLimitMode;
+    retryBaseMs?: number; maxOutputTokens?: number; rateLimitMode?: RateLimitMode;
   }): Promise<T> {
     let lastError: Error | undefined;
-    const maxAttempts = request.maxAttempts ?? 4;
+    const maxAttempts = Math.min(2, Math.max(1, request.maxAttempts ?? 2));
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       await this.gate.wait(request.rateLimitMode);
       try { return await this.call<T>(request); }
       catch (error) {
         lastError = error as Error;
-        const retryable = /Gemini (429|500|502|503|504)|invalid JSON|incomplete response/.test(lastError.message);
+        const retryable = this.isRetryable(lastError);
         if (!retryable || attempt === maxAttempts - 1) throw lastError;
         if (/Gemini 429/.test(lastError.message)) this.gate.pauseAfter429();
-        else await new Promise((resolve) => setTimeout(resolve, 3_000 * (attempt + 1)));
+        else await this.sleep((request.retryBaseMs ?? 1_500) * (2 ** attempt));
       }
     }
     throw lastError ?? new Error('Gemini request failed');
@@ -68,7 +69,7 @@ export class GeminiModelAdapter implements JsonModel {
   private async call<T>(request: {
     model: string; prompt: string; schema: Record<string, unknown>; temperature?: number;
     timeoutMs?: number; signal?: AbortSignal; maxAttempts?: number; retry429BaseMs?: number;
-    maxOutputTokens?: number; rateLimitMode?: RateLimitMode;
+    retryBaseMs?: number; maxOutputTokens?: number; rateLimitMode?: RateLimitMode;
   }): Promise<T> {
     const prompt = request.prompt.trim();
     if (!prompt) throw new Error('Gemini invalid request: prompt is empty');
@@ -108,5 +109,11 @@ export class GeminiModelAdapter implements JsonModel {
     if (!raw) throw new Error('Gemini incomplete response');
     try { return JSON.parse(raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim()) as T; }
     catch { throw new Error('Gemini invalid JSON'); }
+  }
+
+  private isRetryable(error: Error): boolean {
+    if (/Gemini (429|500|502|503|504)|invalid JSON|incomplete response/i.test(error.message)) return true;
+    if (error.name === 'AbortError' || error.name === 'TimeoutError') return true;
+    return /aborted due to timeout|timed?\s*out|ETIMEDOUT|ECONNRESET|fetch failed|network error/i.test(error.message);
   }
 }

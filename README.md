@@ -1,18 +1,16 @@
 # Vietnamese AI Subtitles v2
 
-Stremio subtitle addon translating English subtitles into contextual Vietnamese. Version 2 offers three explicit profiles:
+Stremio subtitle addon translating English subtitles into contextual Vietnamese. Version 2.4.1 offers two profiles:
 
-- **AI Cân bằng · Khuyến nghị** — Gemini Flash builds a cached Dialogue Bible; Flash-Lite translates in parallel; suspicious chunks receive selective repair. If context analysis is unavailable, it falls back to Fast.
-- **AI Nhanh** — Flash-Lite translation with neighbouring dialogue context and no global analysis.
-- **AI Tối đa** — Gemini Flash performs analysis, translation and review. It is never preloaded automatically.
+- **AI Cân bằng · Khuyến nghị** — Gemini Flash builds a compact, cached Dialogue Bible; Flash-Lite translates in parallel. If context analysis is unavailable or overloaded, the same request degrades safely to the Fast pipeline.
+- **AI Nhanh** — Flash-Lite translation with neighbouring dialogue context and no global analysis, recovery or repair pass.
 
-The addon preserves the existing addon ID and access-key manifest route. Listing subtitles starts one deduplicated, queue-limited Balanced translation in the background. Fast and Maximum remain explicit choices and are never eagerly generated.
+The addon preserves the existing addon ID and access-key manifest route. Listing Balanced subtitles schedules one deduplicated, queue-limited translation after a short delay. Selecting either track cancels that delay; an already-running translation is shared instead of starting a duplicate pipeline.
 
 Each subtitle response keeps the valid Vietnamese language code `vie`. Android TV ignores per-track `label` and `name` fields and displays the addon manifest name instead, so each profile is exposed as a separate manifest while sharing the same backend and cache:
 
 - `<ADDON_BASE>/<ACCESS_KEY>/manifest.json` — Vietnamese AI · Cân bằng
 - `<ADDON_BASE>/<ACCESS_KEY>/fast/manifest.json` — Vietnamese AI · Nhanh
-- `<ADDON_BASE>/<ACCESS_KEY>/maximum/manifest.json` — Vietnamese AI · Tối đa
 
 The original manifest URL remains the recommended Balanced profile. Install the Fast manifest as a second addon when both choices are wanted on Android TV.
 
@@ -20,7 +18,7 @@ The original manifest URL remains the recommended Balanced profile. Install the 
 
 The defaults target Railway Free (1 vCPU / 512 MB RAM / 0.5 GB volume): one active title, three model requests in flight inside that title, and a 350 MB LRU-style cache ceiling. Mount the Railway volume at the directory configured by `CACHE_DIR`.
 
-Cold-cache subtitle requests keep the selected HTTP response open for up to `CLIENT_DEADLINE_MS` (180 seconds by default), allowing Stremio to receive the completed SRT without selecting the track a second time. Eager Balanced prefetch reduces that wait. If the safety timeout is exceeded, the deduplicated translation job continues in the background and the response is marked as a non-cacheable timeout.
+Cold-cache subtitle requests keep the selected HTTP response open for up to `CLIENT_DEADLINE_MS` (180 seconds by default), allowing Stremio to receive the completed SRT without selecting the track a second time. Delayed Balanced prefetch reduces that wait. Transient Gemini timeouts and 5xx responses are retried once; individual failed chunks fall back to the original English lines so one provider failure cannot discard the whole subtitle. Successful chunks remain cached for the next request. If the client deadline is exceeded, the deduplicated translation job continues in the background and the response is marked as a non-cacheable timeout.
 
 Copy `.env.example` into Railway variables and keep every secret server-side. `GEMINI_MODEL` remains supported as a legacy alias for `GEMINI_TRANSLATION_MODEL`.
 
