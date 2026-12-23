@@ -48,6 +48,18 @@ test('manifest and listing keep Balanced first and start one delayed prefetch', 
   const rootResponse = await fetch(`http://127.0.0.1:${address.port}/`);
   const rootText = await rootResponse.text();
   assert.doesNotMatch(rootText, /1234567890abcdef|manifest\.json/);
+  const anonymousManifest = await fetch(`http://127.0.0.1:${address.port}/manifest.json`);
+  assert.equal(anonymousManifest.status, 404);
+  const wrongKeyManifest = await fetch(`http://127.0.0.1:${address.port}/wrong-key/manifest.json`);
+  assert.equal(wrongKeyManifest.status, 404);
+  const wrongKeySubtitles = await fetch(`http://127.0.0.1:${address.port}/wrong-key/subtitles/movie/tt10872600.json`);
+  assert.equal(wrongKeySubtitles.status, 404);
+  const healthResponse = await fetch(`http://127.0.0.1:${address.port}/health`);
+  assert.equal(healthResponse.status, 200);
+  const healthText = await healthResponse.text();
+  assert.doesNotMatch(healthText, /1234567890abcdef/);
+  assert.equal((JSON.parse(healthText) as { configured: boolean }).configured, true);
+  assert.equal(downloads, 0);
   const manifestResponse = await fetch(`${base}/manifest.json`);
   assert.equal(manifestResponse.status, 200); assert.equal(manifestResponse.headers.get('access-control-allow-origin'), '*');
   const balancedManifest = await manifestResponse.json() as { version: string; name: string; id: string };
